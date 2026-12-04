@@ -15,9 +15,15 @@ from uuid import uuid4
 from typing import List, Tuple
 
 MEMORY_DIR = Path(__file__).resolve().parents[1] / "memory"
-RECENT_TURNS = 10
-INPUT_BUDGET = 10_000
+# Effectively no turn-count cap: the 10M token budget below drives compression.
+RECENT_TURNS = 10_000
+# Model context window in tokens. Compression only runs when a request would
+# exceed this; local memory files are never truncated.
+INPUT_BUDGET = 10_000_000
+# Summaries are produced in small batches so each summarization call is bounded.
 SUMMARY_BATCH_BUDGET = 18_000
+# Maximum size of the rolling episode summary kept on disk.
+EPISODE_LIMIT_TOKENS = 200_000
 SESSION_ID = re.compile(r"[0-9]{1,12}")
 MAX_SESSION_ID = 999_999_999_999
 MAX_BRANCH_ENTRIES = 20_000
@@ -408,7 +414,7 @@ class MemorySession:
                 cost += size
             start, end = batch[0][0], batch[-1][0]
             summary = summarize(summary, batch)
-            if not isinstance(summary, str) or not summary.strip() or estimate_tokens(summary) > 2600:
+            if not isinstance(summary, str) or not summary.strip() or estimate_tokens(summary) > EPISODE_LIMIT_TOKENS:
                 raise MemoryError("情景摘要无效或过长，未替换对话原文。")
             try:
                 with self.store._mutation():

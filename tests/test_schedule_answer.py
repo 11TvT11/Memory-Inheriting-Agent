@@ -81,7 +81,11 @@ class ScheduleAnswerTests(unittest.TestCase):
                     return {"content": "先整理号角，再补查。", "tool_calls": [call("read_schedule", "supp")]}
                 emit("只有补查数据。")
                 return {"content": "只有补查数据。"}
-            with patch.object(agent, "_completion", side_effect=complete), patch.object(agent, "_run_tool", side_effect=[result, VLR]):
+            # Production uses a 10M window; shrink it here so the oversized tool
+            # result must be compressed while still leaving room for an answer.
+            with patch("chat_agent.agent.INPUT_BUDGET", 11_000), \
+                    patch.object(agent, "_completion", side_effect=complete), \
+                    patch.object(agent, "_run_tool", side_effect=[result, VLR]):
                 answer = agent.reply("帮我看近期比赛", on_chunk=chunks.append)
             self.assert_combined(answer)
             self.assertTrue("".join(chunks).endswith(answer))
