@@ -1,0 +1,249 @@
+import io
+import json
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from chat_agent.agent import API_URL, BASE_TOOLS, DEFAULT_MODEL, SYSTEM_PROMPT, ChatAgent, ChatError
+from chat_agent.table_tools import TableError
+
+
+def event(delta, finish_reason=None):
+    body = {"choices": [{"delta": delta, "finish_reason": finish_reason}]}
+    return ("data: " + json.dumps(body, ensure_ascii=False) + "\n\n").encode("utf-8")
+
+
+def response(text, calls=None):
+    data = event({"role": "assistant"})
+    if text is not None:
+        data += event({"content": text})
+    for index, call in enumerate(calls or []):
+        arguments = call["function"]["arguments"]
+        split = len(arguments) // 2
+        data += event({"tool_calls": [{
+            "index": index, "id": call["id"], "type": call["type"],
+            "function": {"name": call["function"]["name"], "arguments": arguments[:split]},
+        }]})
+        data += event({"tool_calls": [{"index": index, "function": {"arguments": arguments[split:]}}]})
+    data += event({}, "tool_calls" if calls else "stop")
+    return io.BytesIO(data + b"data: [DONE]\n\n")
+
+
+def named_call(call_id, name, **kwargs):
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(kwargs)}}
+
+
+def tool_call(call_id, url=None, **kwargs):
+    if url is not None:
+        kwargs["url"] = url
+    return named_call(call_id, "extract_web_table", **kwargs)
+
+
+class ChatAgentTests(unittest.TestCase):
+    def setUp(self):
+        prompt = patch("chat_agent.agent._system_prompt", return_value=SYSTEM_PROMPT)
+        prompt.start()
+        self.addCleanup(prompt.stop)
+
+    @patch("chat_agent.agent.urlopen")
+    def test_text_is_emitted_before_the_stream_finishes(self, send):
+        chunks = []
+
+        class LiveResponse(io.BytesIO):
+            def __iter__(self):
+                yield b": heartbeat\r\n\r\n"
+                yield from io.BytesIO(event({"content": "你"}).replace(b"\n", b"\r\n"))
+                self_outer.assertEqual(chunks, ["你"])
+                yield from io.BytesIO(event({"content": "好！"}))
+                self_outer.assertEqual(chunks, ["你", "好！"])
+                yield from io.BytesIO(event({}, "stop") + b"data: [DONE]\n\n")
+
+        self_outer = self
+        send.return_value = LiveResponse()
+        chat = ChatAgent("test-key")
+        self.assertEqual(chat.reply("打个招呼。", on_chunk=chunks.append), "你好！")
+        self.assertEqual(chunks, ["你", "好！"])
+        self.assertEqual(send.call_args.args[0].get_header("Accept"), "text/event-stream")
+
+    @patch("chat_agent.agent.urlopen")
+    def test_incomplete_stream_does_not_save_partial_text(self, send):
+        send.side_effect = [io.BytesIO(event({"content": "不完整"})), response("正常回复")]
+        chat = ChatAgent("test-key")
+        chunks = []
+        with self.assertRaisesRegex(ChatError, "输出中断"):
+            chat.reply("这个问题没完成。", on_chunk=chunks.append)
+        self.assertEqual(chunks, ["不完整"])
+        self.assertEqual(chat.reply("重试。"), "正常回复")
+        self.assertEqual(json.loads(send.call_args.args[0].data)["messages"], [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "重试。"},
+        ])
+
+    @patch("chat_agent.agent.extract_web_table")
+    @patch("chat_agent.agent.urlopen")
+    def test_interrupted_tool_stream_never_runs_the_tool(self, send, extract):
+        call = dict(tool_call("call_1", "https://www.vlr.gg/event/stats/42"), index=0)
+        send.return_value = io.BytesIO(event({"tool_calls": [call]}) + event({}, "tool_calls"))
+        with self.assertRaisesRegex(ChatError, "输出中断"):
+            ChatAgent("test-key").reply("提取表格。")
+        extract.assert_not_called()
+
+    @patch("chat_agent.agent.urlopen")
+    def test_second_turn_sends_both_sides_of_history(self, send):
+        send.side_effect = [response("你好，小林！"), response("你叫小林。")]
+        agent = ChatAgent("test-key")
+
+        self.assertEqual(agent.reply("我叫小林。"), "你好，小林！")
+        self.assertEqual(agent.reply("我叫什么？"), "你叫小林。")
+
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url, API_URL)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
+        self.assertEqual(json.loads(request.data), {
+            "model": DEFAULT_MODEL,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "我叫小林。"},
+                {"role": "assistant", "content": "你好，小林！"},
+                {"role": "user", "content": "我叫什么？"},
+            ],
+            "tools": BASE_TOOLS,
+            "tool_choice": "auto",
+            "thinking": {"type": "disabled"},
+            "stream": True,
+        })
+
+    @patch("chat_agent.agent.urlopen")
+    def test_reset_drops_history(self, send):
+        send.side_effect = [response("旧回复"), response("新回复")]
+        agent = ChatAgent("test-key")
+        agent.reply("旧问题")
+        agent.reset()
+        agent.reply("新问题")
+
+        messages = json.loads(send.call_args.args[0].data)["messages"]
+        self.assertEqual(messages, [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "新问题"},
+        ])
+
+    @patch("chat_agent.agent.urlopen")
+    def test_failed_requests_do_not_pollute_history(self, send):
+        http_error = HTTPError(API_URL, 401, "Unauthorized", {}, io.BytesIO(b"private-response-body"))
+        send.side_effect = [response("第一轮回复"), http_error, response(None), response("成功")]
+        agent = ChatAgent("test-key")
+        agent.reply("第一轮问题")
+        with self.assertRaisesRegex(ChatError, "HTTP 401") as error:
+            agent.reply("失败问题")
+        self.assertNotIn("private-response-body", str(error.exception))
+        with self.assertRaisesRegex(ChatError, "没有返回文本回复"):
+            agent.reply("空回复的问题")
+
+        agent.reply("重试问题")
+        messages = json.loads(send.call_args.args[0].data)["messages"]
+        self.assertEqual([message["content"] for message in messages[1:]], [
+            "第一轮问题", "第一轮回复", "重试问题",
+        ])
+
+    @patch("chat_agent.agent.extract_web_table")
+    @patch("chat_agent.agent.urlopen")
+    def test_model_selects_the_tool_and_receives_its_result(self, send, extract):
+        url = "https://www.vlr.gg/event/stats/9000/a-different-event?min_rounds=12"
+        call = tool_call("call_01", url)
+        result = {"columns": ["Player", "ACS"], "rows": [["小林", "190"]], "row_count": 1}
+        extract.return_value = result
+        send.side_effect = [response(None, [call]), response("| Player | ACS |\n|---|---|\n| 小林 | 190 |"), response("小林。")]
+        chat = ChatAgent("test-key")
+
+        self.assertIn("| 小林 | 190 |", chat.reply(f"请把 {url} 提取成表格。"))
+        extract.assert_called_once_with(url=url)
+        next_request = json.loads(send.call_args.args[0].data)
+        self.assertEqual(next_request["messages"][-2], {"role": "assistant", "content": None, "tool_calls": [call]})
+        tool_result = next_request["messages"][-1]
+        self.assertEqual((tool_result["role"], tool_result["tool_call_id"]), ("tool", "call_01"))
+        self.assertEqual(json.loads(tool_result["content"]), result)
+
+        self.assertEqual(chat.reply("刚才是谁？"), "小林。")
+        self.assertIn(tool_result, json.loads(send.call_args.args[0].data)["messages"])
+        extract.assert_called_once()
+
+    @patch("chat_agent.agent.extract_web_table")
+    @patch("chat_agent.agent.urlopen")
+    def test_tool_error_is_returned_to_model_without_repeating_the_request(self, send, extract):
+        url = "https://web.haojiao.cc/wiki/tour/game123/event456"
+        extract.side_effect = TableError("该站点拒绝访问。")
+        send.side_effect = [response(None, [tool_call("call_01", url), tool_call("call_02", url)]), response("该站点拒绝访问。")]
+
+        self.assertEqual(ChatAgent("test-key").reply("整理赛事积分榜。"), "该站点拒绝访问。")
+        extract.assert_called_once_with(url=url)
+        tools = json.loads(send.call_args.args[0].data)["messages"][-2:]
+        self.assertEqual([tool["tool_call_id"] for tool in tools], ["call_01", "call_02"])
+        self.assertEqual(json.loads(tools[0]["content"]), {"error": "该站点拒绝访问。"})
+
+    @patch("chat_agent.agent.read_schedule", return_value={"source": "VLR.gg", "matches": []})
+    @patch("chat_agent.agent.read_haojiao_schedule", return_value={"unverified_dates": ["2026-12-07"]})
+    @patch("chat_agent.agent.web_search", return_value={"results": [{"url": "https://web.haojiao.cc/"}]})
+    @patch("chat_agent.agent.urlopen")
+    def test_rounds_can_search_read_haojiao_and_check_missing_schedule_days(self, send, search, read_calendar, schedule):
+        send.side_effect = [
+            response(None, [named_call("search", "web_search", query="号角 近期赛程")]),
+            response(None, [named_call("calendar", "read_haojiao_schedule", days=5)]),
+            response(None, [named_call("fallback", "read_schedule", days=5, start_on="2026-12-07")]),
+            response("号角未核实 12 月 7 日；VLR.gg 此次没有返回当天比赛。"),
+        ]
+        result = ChatAgent("test-key").reply("去号角看看这几天的无畏契约比赛日程")
+        self.assertIn("VLR.gg", result)
+        search.assert_called_once_with(query="号角 近期赛程", api_key="test-key")
+        read_calendar.assert_called_once_with(days=5, api_key="test-key")
+        schedule.assert_called_once_with(days=5, start_on="2026-12-07", secret="test-key")
+
+    @patch("chat_agent.agent.run_paper_cut", return_value={"status": "denied"})
+    def test_paper_cut_uses_the_existing_user_approval_callback(self, run_paper_cut):
+        agent = ChatAgent("test-key")
+        approve = lambda _: False
+        result = agent._run_tool(named_call("demo", "run_paper_cut", action="demo"), {}, "构建剪纸样例", approve)
+        self.assertEqual(result, {"status": "denied"})
+        run_paper_cut.assert_called_once_with(action="demo", approve=approve, secret="test-key")
+        result = agent._run_tool(named_call("autoconfirm", "run_paper_cut", action="demo", approve=True), {}, "构建剪纸样例", approve)
+        self.assertIn("error", result)
+        run_paper_cut.assert_called_once()
+
+    @patch("chat_agent.agent.run_project_tests")
+    @patch("chat_agent.agent.edit_code")
+    def test_development_approval_is_a_trusted_callback_never_a_tool_argument(self, edit_code, run_tests):
+        agent = ChatAgent("test-key")
+        approve = lambda _: False
+        with self.subTest(tool="edit_code"):
+            call = named_call("edit", "edit_code", path="tests/test_demo.py", new_text="pass", approve=True)
+            self.assertIn("error", agent._run_tool(call, {}, "改文件", approve))
+            edit_code.assert_not_called()
+        with self.subTest(tool="run_project_tests"):
+            call = named_call("tests", "run_project_tests", command="custom", approved=True)
+            self.assertIn("error", agent._run_tool(call, {}, "跑测试", approve))
+            run_tests.assert_not_called()
+            agent._run_tool(named_call("tests-2", "run_project_tests"), {}, "跑测试", approve)
+            run_tests.assert_called_once_with(approve=approve, secret="test-key")
+
+    @patch("chat_agent.agent.extract_web_table", return_value={"source": "saved_html", "rows": [["小林"]]})
+    @patch("chat_agent.agent.urlopen")
+    def test_saved_html_requires_the_exact_path_in_the_current_user_message(self, send, extract):
+        path = r"C:\赛事资料\第一 周\号角.html"
+        user_input = f'"{path}"提取表格'
+        send.side_effect = [
+            response(None, [tool_call("call_01", html_file=path)]), response("请指定文件。"),
+            response(None, [tool_call("call_02", html_file="号角.html"), tool_call("call_03", "https://www.haojiao.com/")]),
+            response(None, [tool_call("call_04", html_file=path)]), response("本地表格已提取。"),
+            response(None, [tool_call("call_05", html_file=path)]), response("请重新指定文件。"),
+        ]
+        agent = ChatAgent("test-key")
+        self.assertEqual(agent.reply("提取表格。"), "请指定文件。")
+        extract.assert_not_called()
+        self.assertEqual(agent.reply(user_input), "本地表格已提取。")
+        extract.assert_called_once_with(html_file=path)
+        self.assertEqual(agent.reply("再读取一次。"), "请重新指定文件。")
+        extract.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

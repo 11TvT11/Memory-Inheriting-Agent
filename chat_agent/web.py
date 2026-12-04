@@ -1,0 +1,337 @@
+"""Loopback web UI for the existing Agent. Run with python -m chat_agent.web."""
+
+import argparse
+import json
+import logging
+import os
+import re
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Lock
+from time import monotonic
+
+from dotenv import load_dotenv
+
+from .agent import DEFAULT_MODEL, ChatAgent, ChatError
+from .memory import TURN_FILE, MemoryError, MemoryStore
+from .schedule_answer import supplemental_schedule_answer
+
+HOST = "127.0.0.1"
+PORT = 8765
+STATIC = Path(__file__).with_name("web_static")
+SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete))?")
+APPROVAL_ROUTE = re.compile(r"/api/approvals/([a-f0-9]{32})")
+ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
+MAX_MESSAGE = 20_000
+MAX_REQUEST = 128 * 1024
+MAX_TURNS = 100
+MAX_HISTORY_CHARS = 320_000
+APPROVAL_SECONDS = 90
+
+
+def read_transcript(session):
+    """Read only visible user and final assistant text, including archived turns."""
+    try:
+        paths = [path for _, path in sorted(session._files(session.raw, TURN_FILE), reverse=True)]
+        turns, remaining = [], MAX_HISTORY_CHARS
+        for path in paths[:MAX_TURNS]:
+            if path.stat().st_size > MAX_REQUEST * 8:
+                break
+            messages = json.loads(path.read_text(encoding="utf-8"))
+            question, answer = messages[0], messages[-1]
+            if question["role"] != "user" or answer["role"] != "assistant":
+                raise ValueError
+            user, assistant = question["content"], answer["content"]
+            if not isinstance(user, str) or not isinstance(assistant, str):
+                raise ValueError
+            # Existing turns may have streamed the primary rows before the final
+            # answer replaced them. Recover the combined view without rewriting history.
+            assistant = supplemental_schedule_answer(messages) or assistant
+            remaining -= len(user) + len(assistant)
+            if remaining < 0:
+                break
+            turns.append([{"role": "user", "content": user}, {"role": "assistant", "content": assistant}])
+        return [entry for turn in reversed(turns) for entry in turn], len(turns) != len(paths)
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        raise MemoryError("无法读取该会话的历史记录。") from None
+
+
+class BrowserApprovals:
+    def __init__(self):
+        self.lock = Lock()
+        self.pending = {}
+
+    def ask(self, request, emit):
+        ticket = secrets.token_hex(16)
+        signal = Event()
+        entry = {"signal": signal, "approved": False, "answered": False, "expires": monotonic() + APPROVAL_SECONDS}
+        with self.lock:
+            self.pending[ticket] = entry
+        try:
+            emit("approval", id=ticket, action=request.action, path=request.path, effect=request.effect)
+            while True:
+                remaining = entry["expires"] - monotonic()
+                if remaining <= 0:
+                    emit("approval_expired", id=ticket)
+                    return False
+                if signal.wait(min(remaining, 5)):
+                    return entry["approved"]
+                emit("ping")
+        finally:
+            with self.lock:
+                self.pending.pop(ticket, None)
+
+    def decide(self, ticket, approved):
+        with self.lock:
+            entry = self.pending.get(ticket)
+            if entry is None or entry["answered"] or entry["expires"] <= monotonic():
+                return False
+            entry.update(approved=approved, answered=True)
+            entry["signal"].set()
+            return True
+
+
+class WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port, store, api_key, model=DEFAULT_MODEL, agent_factory=ChatAgent):
+        super().__init__((HOST, port), Handler)
+        self.origin = f"http://{HOST}:{self.server_port}"
+        self.host_header = f"{HOST}:{self.server_port}"
+        self.token = secrets.token_urlsafe(32)
+        self.store = store
+        self.api_key = api_key
+        self.model = model
+        self.agent_factory = agent_factory
+        self.approvals = BrowserApprovals()
+        self.chat_lock = Lock()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def setup(self):
+        self.request.settimeout(15)
+        super().setup()
+
+    def log_message(self, *_):
+        pass
+
+    def _headers(self, status, mime, size=None):
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        if size is not None:
+            self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+
+    def _json(self, status, data):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._headers(status, "application/json", len(body))
+        self.wfile.write(body)
+
+    def _authorize(self, *, mutate=False):
+        if self.headers.get_all("Host") != [self.server.host_header] or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self._json(403, {"error": "仅允许从当前本机地址访问。"})
+            return False
+        if not self.path.startswith("/api/"):
+            return True
+        tokens = self.headers.get_all("X-Agent-Token") or []
+        valid_token = len(tokens) == 1 and secrets.compare_digest(tokens[0].encode("utf-8"), self.server.token.encode("ascii"))
+        origins = self.headers.get_all("Origin") or []
+        if not valid_token or (origins != [self.server.origin] and (mutate or origins)):
+            self._json(403, {"error": "页面会话已失效或请求来源不受信任，请刷新本机页面。"})
+            return False
+        return True
+
+    def _body(self):
+        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+            raise ValueError
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0]):
+            raise ValueError
+        size = int(lengths[0])
+        if not 1 <= size <= MAX_REQUEST:
+            raise ValueError
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise ValueError
+        obj = json.loads(body.decode("utf-8"))
+        if not isinstance(obj, dict):
+            raise ValueError
+        return obj
+
+    def _session_info(self, session):
+        return self.server.store._session_info(session.path)
+
+    def _session_payload(self, session):
+        messages, truncated = read_transcript(session)
+        return {"session": self._session_info(session), "messages": messages, "history_truncated": truncated}
+
+    def do_GET(self):
+        if not self._authorize():
+            return
+        asset = ASSETS.get(self.path)
+        if asset:
+            filename, mime = asset
+            try:
+                body = (STATIC / filename).read_bytes()
+            except OSError:
+                self._json(500, {"error": "本地界面资源缺失，请检查项目文件。"})
+                return
+            if self.path == "/":
+                body = body.replace(b"__AGENT_TOKEN__", self.server.token.encode("ascii"))
+            self._headers(200, mime, len(body))
+            self.wfile.write(body)
+            return
+        if self.path == "/favicon.ico":
+            self._headers(204, "text/plain", 0)
+            return
+        try:
+            if self.path == "/api/sessions":
+                self._json(200, {"sessions": self.server.store.list_sessions(), "model": self.server.model,
+                                 "configured": bool(self.server.api_key)})
+                return
+            match = SESSION_ROUTE.fullmatch(self.path)
+            if match and not match[2]:
+                session = self.server.store.open_session(match[1])
+                self._json(200, self._session_payload(session))
+                return
+        except MemoryError as exc:
+            self._json(404 if str(exc).startswith("没有找到会话") else 500, {"error": str(exc)})
+            return
+        self._json(404, {"error": "未找到此页面或接口。"})
+
+    def do_POST(self):
+        if not self._authorize(mutate=True):
+            return
+        try:
+            data = self._body()
+        except (ValueError, OSError, RecursionError):
+            self._json(400, {"error": "请求格式无效或超过大小限制。"})
+            return
+        try:
+            if self.path == "/api/sessions" and not data:
+                if not self.server.chat_lock.acquire(blocking=False):
+                    self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
+                    return
+                try:
+                    session = self.server.store.create_session()
+                    info = self._session_info(session)
+                finally:
+                    self.server.chat_lock.release()
+                self._json(201, {"session": info})
+                return
+            match = APPROVAL_ROUTE.fullmatch(self.path)
+            if match and data.keys() == {"approved"} and type(data["approved"]) is bool:
+                if self.server.approvals.decide(match[1], data["approved"]):
+                    self._json(200, {"ok": True})
+                else:
+                    self._json(409, {"error": "此次审批已过期或已经处理。"})
+                return
+            match = SESSION_ROUTE.fullmatch(self.path)
+            if match and match[2] in {"branch", "delete"}:
+                self._mutate_session(match[1], match[2], data)
+                return
+            if match and match[2] == "chat":
+                text = data.get("text")
+                if (data.keys() != {"text"} or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_MESSAGE
+                        or re.search(r"[\ud800-\udfff]", text)):
+                    self._json(400, {"error": f"请输入 1 到 {MAX_MESSAGE} 字的消息。"})
+                    return
+                if not self.server.api_key:
+                    self._json(503, {"error": "尚未配置 DeepSeek API 密钥，请设置后重启网页服务。"})
+                    return
+                self._chat(match[1], text.strip())
+                return
+        except MemoryError as exc:
+            self._json(404 if str(exc).startswith("没有找到会话") else 500, {"error": str(exc)})
+            return
+        self._json(404, {"error": "未找到接口，或参数不符合请求格式。"})
+
+    def _mutate_session(self, session_id, action, data):
+        if (action == "branch" and data) or (action == "delete" and (data.keys() != {"confirm"} or data["confirm"] is not True)):
+            self._json(400, {"error": "会话操作参数有误；删除需要明确确认。"})
+            return
+        if not self.server.chat_lock.acquire(blocking=False):
+            self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
+            return
+        try:
+            if action == "branch":
+                branch = self.server.store.branch_session(session_id)
+                status, payload = 201, self._session_payload(branch)
+            else:
+                self.server.store.delete_session(session_id)
+                status, payload = 200, {"ok": True}
+        finally:
+            self.server.chat_lock.release()
+        self._json(status, payload)
+
+    def _chat(self, session_id, text):
+        if not self.server.chat_lock.acquire(blocking=False):
+            self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
+            return
+
+        try:
+            session = self.server.store.open_session(session_id)
+        except Exception:
+            self.server.chat_lock.release()
+            raise
+
+        def emit(kind, **data):
+            line = json.dumps({"type": kind, **data}, ensure_ascii=False) + "\n"
+            self.wfile.write(line.encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            self._headers(200, "application/x-ndjson")
+            agent = self.server.agent_factory(self.server.api_key, self.server.model, session=session)
+            emit("ping")
+            try:
+                answer = agent.reply(text, on_chunk=lambda part: emit("chunk", text=part),
+                                     on_notice=lambda note: emit("notice", text=note),
+                                     on_approve=lambda request: self.server.approvals.ask(request, emit))
+            except (ChatError, MemoryError) as exc:
+                emit("error", text=str(exc))
+            else:
+                emit("done", text=answer)
+        except OSError:
+            pass  # Browser closed; pending approvals are removed and default to decline.
+        except Exception:
+            logging.error("Web chat failed unexpectedly")
+            try:
+                emit("error", text="本地服务处理失败，请重试。")
+            except OSError:
+                pass
+        finally:
+            self.server.chat_lock.release()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="启动仅可本机访问的 Agent 聊天界面。")
+    parser.add_argument("--port", type=int, default=PORT, help=f"本地端口（默认 {PORT}）")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("端口须为 1 到 65535。")
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", interpolate=False)
+    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    model = os.getenv("DEEPSEEK_MODEL", "").strip() or DEFAULT_MODEL
+    try:
+        server = WebServer(args.port, MemoryStore(), key, model)
+    except OSError as exc:
+        parser.exit(1, f"无法启动本地服务（端口 {args.port}）：{exc}\n")
+    with server:
+        print(f"Agent 聊天界面：{server.origin}/（Ctrl+C 停止）", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

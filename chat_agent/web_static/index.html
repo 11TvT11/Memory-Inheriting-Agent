@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="agent-token" content="__AGENT_TOKEN__">
+  <meta name="theme-color" content="#fcfcfe">
+  <title>零 · 本地对话</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#chat-main">跳到对话</a>
+  <div class="workspace">
+    <aside id="sidebar" class="sidebar" aria-labelledby="sidebar-title">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3Z"/></svg>
+          </span>
+          <span class="brand-name" id="sidebar-title">零 <span>本地 Agent</span></span>
+        </div>
+        <button class="icon-button mobile-only" id="close-sidebar" type="button" aria-label="关闭会话列表">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <button class="new-button" id="new-session" type="button" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        新建会话
+      </button>
+      <nav class="history" aria-labelledby="history-title">
+        <h2 id="history-title">历史会话</h2>
+        <p class="history-hint" id="history-hint">正在读取会话…</p>
+        <ul class="session-list" id="session-list"></ul>
+      </nav>
+      <div class="sidebar-footer"><span class="local-dot" aria-hidden="true"></span>会话保存在本机</div>
+    </aside>
+    <button id="drawer-backdrop" class="drawer-backdrop" type="button" aria-label="关闭会话列表" tabindex="-1" hidden></button>
+
+    <main id="chat-main" class="chat" tabindex="-1">
+      <header class="chat-header">
+        <button class="icon-button mobile-only" id="open-sidebar" type="button" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg>
+        </button>
+        <div class="chat-heading">
+          <h1 id="chat-title">新会话</h1>
+          <p id="chat-details" hidden></p>
+          <p id="branch-origin" hidden></p>
+        </div>
+        <span id="model-badge" class="model-badge" hidden></span>
+        <div id="session-actions" class="session-actions" role="group" aria-label="当前会话操作" hidden>
+          <button id="branch-session" class="session-action" type="button" title="复制已完成的对话和记忆，并切换到独立分支" disabled>新建分支</button>
+          <button id="delete-session" class="session-action session-action--danger" type="button" aria-haspopup="dialog" disabled>删除会话</button>
+        </div>
+      </header>
+
+      <div id="connection-panel" class="connection-panel" hidden>
+        <p id="connection-message" role="status"></p>
+        <button id="retry-sessions" type="button" class="text-button" hidden>重新连接</button>
+      </div>
+
+      <section class="chat-scroll" id="chat-scroll" aria-label="对话记录" tabindex="0">
+        <div id="empty-chat" class="empty-chat">
+          <div class="welcome-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m13 3 2.8 7.2L23 13l-7.2 2.8L13 23l-2.8-7.2L3 13l7.2-2.8L13 3Z"/><path d="M22 4v5m-2.5-2.5h5M22 19v5m-2.5-2.5h5"/></svg>
+          </div>
+          <h2>今天想聊些什么？</h2>
+          <p>从一个问题开始，或选择下方的示例。</p>
+          <div class="examples" id="examples">
+            <button type="button" data-prompt="去号角看看这几天的无畏契约比赛日程。" disabled>
+              <span>查看近期赛程</span><span class="example-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button type="button" data-prompt="给我一份适合初学者的一周 Python 学习计划。" disabled>
+              <span>制定学习计划</span><span class="example-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button type="button" data-prompt="用本地 paper-cut 技能，先构建一份虚构赛事的剪纸视频样例工程和封面，不要直接渲染。" disabled>
+              <span>试做剪纸视频</span><span class="example-arrow" aria-hidden="true">↗</span>
+            </button>
+          </div>
+        </div>
+        <div id="conversation" class="conversation" hidden>
+          <p id="history-truncated" class="history-truncated" hidden>此处仅显示最近的部分对话记录。</p>
+          <div id="messages" class="messages"></div>
+        </div>
+      </section>
+
+      <div class="composer-area">
+        <form id="composer" class="composer" aria-label="发送消息">
+          <p id="chat-error" class="inline-error" role="alert" hidden></p>
+          <div class="compose-box">
+            <label for="message-input" class="visually-hidden">消息</label>
+            <textarea id="message-input" name="message" rows="1" placeholder="输入消息…" aria-describedby="compose-help" disabled></textarea>
+            <button class="send-button" id="send-message" type="submit" aria-label="发送消息" title="发送消息" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+            </button>
+          </div>
+          <div class="compose-meta">
+            <span id="compose-help" class="compose-help">Enter 发送 <span aria-hidden="true">·</span> Shift + Enter 换行</span>
+            <span class="compose-status" id="compose-status" role="status"></span>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="approval-dialog" class="approval-dialog" aria-labelledby="approval-title" aria-describedby="approval-explanation">
+    <div class="approval-content">
+      <div class="approval-marker" aria-hidden="true">!</div>
+      <h2 id="approval-title">本地操作审批</h2>
+      <p id="approval-explanation">Agent 请求执行以下操作。请核对操作范围，只在认可其影响时批准。</p>
+      <dl class="approval-details">
+        <div><dt>操作</dt><dd id="approval-action"></dd></div>
+        <div><dt>目标</dt><dd id="approval-path"></dd></div>
+        <div><dt>影响</dt><dd id="approval-effect"></dd></div>
+      </dl>
+      <p class="inline-error" id="approval-error" role="alert" hidden></p>
+      <div class="approval-actions">
+        <button class="secondary-button" id="approval-deny" type="button" autofocus>拒绝</button>
+        <button class="primary-button" id="approval-allow" type="button">批准本次操作</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="delete-dialog" class="approval-dialog delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-explanation">
+    <div class="approval-content">
+      <h2 id="delete-title">删除会话？</h2>
+      <p id="delete-explanation" class="dialog-explanation">此会话将移到本地回收站，无法在此页面恢复。</p>
+      <dl class="approval-details">
+        <div><dt>标题</dt><dd id="delete-session-title" dir="auto"></dd></div>
+        <div><dt>编号</dt><dd id="delete-session-id" dir="auto"></dd></div>
+      </dl>
+      <p class="inline-error" id="delete-error" role="alert" hidden></p>
+      <div class="approval-actions">
+        <button class="secondary-button" id="cancel-delete" type="button" autofocus>取消</button>
+        <button class="primary-button danger-button" id="confirm-delete" type="button">确认删除</button>
+      </div>
+    </div>
+  </dialog>
+
+  <template id="message-template">
+    <article class="message">
+      <div class="message-heading">
+        <h2 class="message-role"></h2>
+        <button type="button" class="copy-button" hidden>复制</button>
+      </div>
+      <div class="message-text" dir="auto"></div>
+    </article>
+  </template>
+</body>
+</html>

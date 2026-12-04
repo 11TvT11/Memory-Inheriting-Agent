@@ -1,0 +1,664 @@
+(() => {
+  'use strict';
+
+  const byId = (id) => document.getElementById(id);
+  const ui = {
+    main: byId('chat-main'), sidebar: byId('sidebar'), openDrawer: byId('open-sidebar'),
+    skip: document.querySelector('.skip-link'),
+    closeDrawer: byId('close-sidebar'), backdrop: byId('drawer-backdrop'),
+    newSession: byId('new-session'), sessionList: byId('session-list'), historyHint: byId('history-hint'),
+    title: byId('chat-title'), details: byId('chat-details'), model: byId('model-badge'),
+    branchOrigin: byId('branch-origin'), sessionActions: byId('session-actions'),
+    branch: byId('branch-session'), delete: byId('delete-session'),
+    deleteDialog: byId('delete-dialog'), deleteTitle: byId('delete-session-title'), deleteId: byId('delete-session-id'),
+    deleteError: byId('delete-error'), cancelDelete: byId('cancel-delete'), confirmDelete: byId('confirm-delete'),
+    connectionPanel: byId('connection-panel'), connectionMessage: byId('connection-message'),
+    retry: byId('retry-sessions'), scroll: byId('chat-scroll'), empty: byId('empty-chat'),
+    examples: byId('examples'), conversation: byId('conversation'), truncated: byId('history-truncated'),
+    messages: byId('messages'), messageTemplate: byId('message-template'),
+    composer: byId('composer'), input: byId('message-input'), send: byId('send-message'),
+    error: byId('chat-error'), status: byId('compose-status'),
+    dialog: byId('approval-dialog'), action: byId('approval-action'), path: byId('approval-path'),
+    effect: byId('approval-effect'), approvalError: byId('approval-error'),
+    deny: byId('approval-deny'), allow: byId('approval-allow'),
+  };
+  const token = document.querySelector('meta[name="agent-token"]')?.content;
+  const mobile = window.matchMedia('(max-width: 700px)');
+  const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+  const state = {
+    sessions: [], session: null, model: '', configured: null,
+    connectionError: '', busy: false, stream: false, approval: null, deletion: null,
+  };
+  const drafts = new Map();
+  let composing = false;
+  let scrollFrame = 0;
+
+  class RequestError extends Error {}
+  const messageFor = (error, fallback) => error instanceof RequestError ? error.message : fallback;
+  const sessionPath = (id) => `/api/sessions/${encodeURIComponent(id)}`;
+  const sessionId = (session) => session && typeof session.id === 'string' && session.id ? session.id : null;
+  const currentId = () => sessionId(state.session);
+
+  function setText(element, text) {
+    element.textContent = text;
+    element.hidden = !text;
+  }
+
+  async function request(path, { json, stream = false } = {}) {
+    if (!token || token === '__AGENT_TOKEN__') {
+      throw new RequestError('缺少本地访问令牌。请通过 Agent 启动时显示的本地地址打开此页面。');
+    }
+    const headers = { 'X-Agent-Token': token, Accept: stream ? 'application/x-ndjson' : 'application/json' };
+    // Keep the same-origin POST Origin header despite the page's no-referrer policy.
+    const options = { headers, cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin' };
+    if (json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      options.method = 'POST';
+      options.body = JSON.stringify(json);
+    }
+    let response;
+    try {
+      response = await fetch(path, options);
+    } catch {
+      throw new RequestError('无法连接本地 Agent，请检查服务是否正在运行。');
+    }
+    if (!response.ok) {
+      const failure = await response.json().catch(() => null);
+      throw new RequestError(typeof failure?.error === 'string' && failure.error
+        ? failure.error
+        : `本地 Agent 请求失败（HTTP ${response.status}）。`);
+    }
+    if (stream) return response;
+    return response.json().catch(() => { throw new RequestError('本地 Agent 返回了无法识别的数据。'); });
+  }
+
+  function sessionLocked() {
+    return Boolean(state.busy || state.stream || state.deletion);
+  }
+
+  function canChat() {
+    return state.configured === true && !sessionLocked();
+  }
+
+  function syncControls() {
+    const locked = sessionLocked();
+    const persisted = currentId() !== null;
+    ui.sessionActions.hidden = !persisted;
+    ui.branch.disabled = ui.delete.disabled = !persisted || locked;
+    ui.newSession.disabled = state.configured === null || locked;
+    ui.retry.disabled = locked;
+    for (const button of ui.sessionList.querySelectorAll('button')) button.disabled = locked;
+    ui.input.disabled = state.configured !== true;
+    ui.input.readOnly = locked;
+    ui.send.disabled = !canChat() || !ui.input.value.trim();
+    for (const button of ui.examples.querySelectorAll('button')) button.disabled = !canChat();
+  }
+
+  function sessionTitle(session) {
+    const title = typeof session.title === 'string' ? session.title.trim() : '';
+    return title && title !== '未设置目标' ? title : `会话 ${session.id}`;
+  }
+
+  function branchMetadata(session) {
+    const parent = session?.parent_id;
+    return typeof parent === 'string' && parent.trim() ? `分支自会话 #${parent}` : '';
+  }
+
+  function sessionMetadata(session) {
+    const details = [];
+    if (typeof session.status === 'string' && session.status.trim() && session.status !== '未设置') {
+      details.push(session.status.trim());
+    }
+    if (typeof session.updated_at === 'string') {
+      const date = new Date(session.updated_at);
+      if (Number.isFinite(date.getTime())) details.push(dateFormat.format(date));
+    }
+    return details;
+  }
+
+  function renderSessions() {
+    const focusId = document.activeElement?.dataset.sessionId;
+    state.sessions.sort((a, b) => {
+      const delta = (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0);
+      return delta || b.id.localeCompare(a.id, 'zh-CN', { numeric: true });
+    });
+    const list = document.createDocumentFragment();
+    let focusButton;
+    for (const session of state.sessions) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'session-button';
+      button.dataset.sessionId = session.id;
+      if (session.id === currentId()) button.setAttribute('aria-current', 'true');
+      if (session.id === focusId) focusButton = button;
+      const title = document.createElement('span');
+      title.className = 'session-title';
+      title.textContent = sessionTitle(session);
+      button.title = title.textContent;
+      const metadata = sessionMetadata(session);
+      const origin = branchMetadata(session);
+      if (origin) metadata.unshift(origin);
+      if (title.textContent !== `会话 ${session.id}`) metadata.unshift(`#${session.id}`);
+      const meta = document.createElement('span');
+      meta.className = 'session-meta';
+      meta.textContent = metadata.join(' · ');
+      button.append(title);
+      if (meta.textContent) button.append(meta);
+      item.append(button);
+      list.append(item);
+    }
+    ui.sessionList.replaceChildren(list);
+    setText(ui.historyHint, state.sessions.length ? '' : state.configured === null
+      ? (state.connectionError ? '暂时无法读取会话。' : '正在读取会话…') : '暂无历史会话');
+    renderHeading();
+    syncControls();
+    if (focusButton && !focusButton.disabled) focusButton.focus({ preventScroll: true });
+  }
+
+  function renderHeading() {
+    ui.title.textContent = state.session ? sessionTitle(state.session) : '新会话';
+    const details = state.session ? [`会话编号 ${state.session.id}`, ...sessionMetadata(state.session)] : [];
+    setText(ui.details, details.join(' · '));
+    const origin = branchMetadata(state.session);
+    setText(ui.branchOrigin, origin);
+    ui.branchOrigin.title = origin;
+    setText(ui.model, state.model);
+    ui.model.title = state.model;
+  }
+
+  function renderConnection() {
+    const text = state.connectionError || (state.configured === false
+      ? '尚未配置 DeepSeek API 密钥。请在项目根目录的 .env 中设置 DEEPSEEK_API_KEY，重启网页服务，然后刷新本页。' : '');
+    ui.connectionPanel.hidden = !text;
+    ui.connectionMessage.textContent = text;
+    ui.retry.hidden = !state.connectionError;
+  }
+
+  async function refreshSessions() {
+    try {
+      const data = await request('/api/sessions');
+      if (!Array.isArray(data?.sessions) || typeof data.configured !== 'boolean') {
+        throw new RequestError('本地 Agent 返回了无法识别的会话列表。');
+      }
+      state.sessions = data.sessions.filter(sessionId);
+      state.model = typeof data.model === 'string' ? data.model : '';
+      state.configured = data.configured;
+      state.connectionError = '';
+      state.session = state.sessions.find((session) => session.id === currentId()) || state.session;
+    } catch (error) {
+      state.connectionError = messageFor(error, '无法读取会话列表，请重新连接。');
+    }
+    renderConnection();
+    renderSessions();
+  }
+
+  async function loadSessions() {
+    if (sessionLocked()) return;
+    state.busy = true;
+    syncControls();
+    try {
+      await refreshSessions();
+    } finally {
+      state.busy = false;
+      syncControls();
+    }
+  }
+
+  function saveSession(session) {
+    if (!sessionId(session)) throw new RequestError('本地 Agent 返回了无效的会话编号。');
+    state.session = session;
+    state.sessions = [...state.sessions.filter((item) => item.id !== session.id), session];
+    renderSessions();
+  }
+
+  async function createSession() {
+    const data = await request('/api/sessions', { json: {} });
+    saveSession(data?.session);
+  }
+
+  function renderConversation() {
+    const hasConversation = Boolean(ui.messages.firstElementChild) || !ui.truncated.hidden;
+    ui.conversation.hidden = !hasConversation;
+    ui.empty.hidden = hasConversation;
+  }
+
+  function isAtEnd() {
+    return ui.scroll.scrollHeight - ui.scroll.clientHeight - ui.scroll.scrollTop < 85;
+  }
+
+  function scrollToEnd() {
+    if (scrollFrame) return;
+    scrollFrame = window.requestAnimationFrame(() => {
+      scrollFrame = 0;
+      ui.scroll.scrollTop = ui.scroll.scrollHeight;
+    });
+  }
+
+  function addMessage(role, text) {
+    const message = ui.messageTemplate.content.firstElementChild.cloneNode(true);
+    message.classList.add(`message--${role}`);
+    message.querySelector('.message-role').textContent = role === 'user' ? '你' : '零';
+    const body = message.querySelector('.message-text');
+    body.textContent = text;
+    const copy = message.querySelector('.copy-button');
+    if (role === 'assistant' && navigator.clipboard?.writeText) {
+      copy.hidden = !text;
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(body.textContent);
+          ui.status.textContent = '已复制回复。';
+        } catch {
+          ui.status.textContent = '无法访问剪贴板，请选中文本后复制。';
+        }
+      });
+    }
+    ui.messages.append(message);
+    return { message, body, copy };
+  }
+
+  function addNotice(text) {
+    const follow = isAtEnd();
+    const notice = document.createElement('p');
+    notice.className = 'transcript-notice';
+    notice.setAttribute('role', 'status');
+    const label = document.createElement('strong');
+    label.textContent = '提示：';
+    notice.append(label, document.createTextNode(text));
+    ui.messages.append(notice);
+    renderConversation();
+    if (follow) scrollToEnd();
+  }
+
+  function setConversation(data) {
+    ui.messages.replaceChildren();
+    ui.truncated.hidden = !data?.history_truncated;
+    if (Array.isArray(data?.messages)) {
+      for (const item of data.messages) {
+        if ((item?.role === 'user' || item?.role === 'assistant') && typeof item.content === 'string') {
+          addMessage(item.role, item.content);
+        }
+      }
+    }
+    renderConversation();
+    scrollToEnd();
+  }
+
+  function fitInput() {
+    ui.input.style.height = 'auto';
+    ui.input.style.height = `${ui.input.scrollHeight}px`;
+  }
+
+  function restoreDraft() {
+    ui.input.value = drafts.get(currentId()) || '';
+    fitInput();
+  }
+
+  async function navigateTo(id) {
+    if (state.busy || state.stream || state.configured === null) return;
+    const fromDrawer = ui.sidebar.classList.contains('is-open');
+    closeDrawer(false);
+    state.busy = true;
+    setText(ui.error, '');
+    ui.status.textContent = id === null ? '正在新建会话…' : '正在读取会话…';
+    syncControls();
+    let succeeded = false;
+    try {
+      if (id === null) {
+        await createSession();
+        setConversation(null);
+      } else {
+        const data = await request(sessionPath(id));
+        if (!Array.isArray(data?.messages) || sessionId(data.session) !== id) {
+          throw new RequestError('本地 Agent 返回了无法识别的会话记录。');
+        }
+        saveSession(data.session);
+        setConversation(data);
+      }
+      restoreDraft();
+      succeeded = true;
+    } catch (error) {
+      setText(ui.error, messageFor(error, id === null ? '无法新建会话，请重试。' : '无法打开会话，请重试。'));
+    } finally {
+      state.busy = false;
+      ui.status.textContent = '';
+      syncControls();
+      if (fromDrawer || document.activeElement === document.body) {
+        if (succeeded && !mobile.matches && !ui.input.disabled) ui.input.focus({ preventScroll: true });
+        else ui.main.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  async function branchCurrent() {
+    const id = currentId();
+    if (!id || sessionLocked()) return;
+    state.busy = true;
+    setText(ui.error, '');
+    ui.status.textContent = '正在复制会话和记忆…';
+    syncControls();
+    let completed = false;
+    try {
+      const data = await request(`${sessionPath(id)}/branch`, { json: {} });
+      if (!sessionId(data?.session) || data.session.id === id || data.session.parent_id !== id || !Array.isArray(data.messages)) {
+        throw new RequestError('本地 Agent 返回了无法识别的分支。');
+      }
+      saveSession(data.session);
+      setConversation(data);
+      restoreDraft();
+      completed = true;
+    } catch (error) {
+      setText(ui.error, messageFor(error, '无法创建会话分支，请重试。'));
+    } finally {
+      state.busy = false;
+      ui.status.textContent = completed ? '已切换到新分支。' : '';
+      syncControls();
+      if (completed && !mobile.matches && !ui.input.disabled) ui.input.focus({ preventScroll: true });
+    }
+  }
+
+  function openDelete() {
+    const id = currentId();
+    if (!id || sessionLocked()) return;
+    state.deletion = { id, pending: false };
+    ui.deleteTitle.textContent = sessionTitle(state.session);
+    ui.deleteId.textContent = `#${id}`;
+    ui.cancelDelete.disabled = ui.confirmDelete.disabled = false;
+    setText(ui.deleteError, '');
+    syncControls();
+    ui.deleteDialog.showModal();
+    ui.cancelDelete.focus();
+  }
+
+  function cancelDelete() {
+    if (!state.deletion || state.deletion.pending) return;
+    state.deletion = null;
+    ui.deleteDialog.close();
+    syncControls();
+    ui.delete.focus({ preventScroll: true });
+  }
+
+  async function confirmDelete() {
+    const deletion = state.deletion;
+    if (!deletion || deletion.pending || currentId() !== deletion.id) return;
+    deletion.pending = true;
+    ui.cancelDelete.disabled = ui.confirmDelete.disabled = true;
+    setText(ui.deleteError, '');
+    try {
+      const data = await request(`${sessionPath(deletion.id)}/delete`, { json: { confirm: true } });
+      if (data?.ok !== true) throw new RequestError('本地 Agent 未确认删除。');
+    } catch (error) {
+      deletion.pending = false;
+      ui.cancelDelete.disabled = ui.confirmDelete.disabled = false;
+      setText(ui.deleteError, messageFor(error, '无法删除会话，请重试。'));
+      ui.cancelDelete.focus();
+      return;
+    }
+    state.deletion = null;
+    drafts.delete(deletion.id);
+    state.sessions = state.sessions.filter((item) => item.id !== deletion.id);
+    state.session = null;
+    ui.deleteDialog.close();
+    setText(ui.error, '');
+    setConversation(null);
+    restoreDraft();
+    renderSessions();
+    ui.status.textContent = '会话已移到本地回收站。';
+    ui.main.focus({ preventScroll: true });
+  }
+
+  function openDrawer() {
+    if (!mobile.matches) return;
+    ui.sidebar.inert = false;
+    ui.sidebar.classList.add('is-open');
+    ui.backdrop.hidden = false;
+    ui.openDrawer.setAttribute('aria-expanded', 'true');
+    ui.closeDrawer.focus();
+    ui.main.inert = ui.skip.inert = true;
+  }
+
+  function closeDrawer(returnFocus = true) {
+    const wasOpen = ui.sidebar.classList.contains('is-open');
+    ui.main.inert = ui.skip.inert = false;
+    ui.sidebar.classList.remove('is-open');
+    ui.sidebar.inert = mobile.matches;
+    ui.backdrop.hidden = true;
+    ui.openDrawer.setAttribute('aria-expanded', 'false');
+    if (wasOpen && returnFocus && mobile.matches) ui.openDrawer.focus({ preventScroll: true });
+  }
+
+  function closeApproval() {
+    state.approval = null;
+    if (ui.dialog.open) ui.dialog.close();
+  }
+
+  function showApproval(event) {
+    if (typeof event.id !== 'string' || !event.id ||
+        [event.action, event.path, event.effect].some((value) => typeof value !== 'string')) {
+      throw new RequestError('收到无效的审批请求，本轮未继续执行。');
+    }
+    if (state.approval && !state.approval.sending) {
+      if (state.approval.id === event.id) return;
+      throw new RequestError('收到重叠的审批请求，本轮未继续执行。');
+    }
+    closeDrawer(false);
+    state.approval = { id: event.id, sending: false };
+    ui.dialog.querySelector('.approval-details').dataset.operation = event.action;
+    const labels = { edit_code: '写入代码', run_project_tests: '运行项目测试', make_directory: '新建目录', create_empty_file: '新建空文件',
+      paper_cut_preflight: '剪纸素材预检', paper_cut_build: '构建剪纸工程', paper_cut_demo: '构建虚构样例', paper_cut_render: '渲染剪纸视频' };
+    ui.action.textContent = Object.prototype.hasOwnProperty.call(labels, event.action) ? labels[event.action] : event.action || '—';
+    ui.path.textContent = event.path || '—';
+    ui.effect.textContent = event.effect || '—';
+    ui.deny.disabled = ui.allow.disabled = false;
+    setText(ui.approvalError, '');
+    ui.status.textContent = '等待本地操作审批…';
+    if (!ui.dialog.open) ui.dialog.showModal();
+    ui.deny.focus();
+  }
+
+  async function submitApproval(approved) {
+    const approval = state.approval;
+    if (!approval || approval.sending) return;
+    approval.sending = true;
+    ui.deny.disabled = ui.allow.disabled = true;
+    setText(ui.approvalError, '');
+    try {
+      const data = await request(`/api/approvals/${encodeURIComponent(approval.id)}`, { json: { approved } });
+      if (data?.ok !== true) throw new RequestError('本地 Agent 未确认审批结果。');
+      if (state.approval !== approval) return;
+      closeApproval();
+      ui.status.textContent = '正在等待回复…';
+    } catch (error) {
+      if (state.approval !== approval) return;
+      approval.sending = false;
+      ui.deny.disabled = ui.allow.disabled = false;
+      setText(ui.approvalError, messageFor(error, '未能提交审批结果，请重试。'));
+      ui.deny.focus();
+    }
+  }
+
+  async function readStream(response, onEvent) {
+    if (!response.body) throw new RequestError('当前浏览器无法读取流式回复。');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let pending = '';
+    const acceptLine = (line) => {
+      if (!line.trim()) return false;
+      let event;
+      try { event = JSON.parse(line); } catch { throw new RequestError('本地 Agent 返回了无效的流式数据。'); }
+      if (typeof event?.type !== 'string') throw new RequestError('本地 Agent 返回了无效的流式事件。');
+      return onEvent(event);
+    };
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        let lineEnd;
+        while ((lineEnd = pending.indexOf('\n')) !== -1) {
+          const line = pending.slice(0, lineEnd);
+          pending = pending.slice(lineEnd + 1);
+          if (acceptLine(line)) return;
+        }
+        if (done) {
+          if (acceptLine(pending)) return;
+          throw new RequestError('回复意外中断，未收到完成信号。可重新打开该会话确认保存状态。');
+        }
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  async function sendMessage() {
+    const text = ui.input.value.trim();
+    if (!text || !canChat()) return;
+    const draftId = currentId();
+    state.stream = true;
+    setText(ui.error, '');
+    ui.status.textContent = '正在等待回复…';
+    syncControls();
+    let assistant;
+    let copyAvailable = false;
+    let completed = false;
+    try {
+      if (!state.session) await createSession();
+      const response = await request(`${sessionPath(currentId())}/chat`, { json: { text }, stream: true });
+      drafts.delete(draftId);
+      ui.input.value = '';
+      fitInput();
+      addMessage('user', text);
+      assistant = addMessage('assistant', '');
+      copyAvailable = Boolean(navigator.clipboard?.writeText);
+      const content = document.createTextNode('');
+      assistant.body.append(content);
+      renderConversation();
+      scrollToEnd();
+      await readStream(response, (event) => {
+        switch (event.type) {
+          case 'chunk':
+            if (typeof event.text === 'string' && event.text) {
+              const follow = isAtEnd();
+              if (!content.data) ui.status.textContent = '正在生成回复…';
+              content.appendData(event.text);
+              if (follow) scrollToEnd();
+            }
+            break;
+          case 'notice':
+            if (typeof event.text === 'string' && event.text) addNotice(event.text);
+            break;
+          case 'approval':
+            showApproval(event);
+            break;
+          case 'approval_expired':
+            if (state.approval?.id === event.id) {
+              closeApproval();
+              addNotice('本地操作审批已超时，未执行操作。');
+              ui.status.textContent = '审批已超时，未执行操作。';
+            }
+            break;
+          case 'error':
+            throw new RequestError(typeof event.text === 'string' && event.text ? event.text : '本轮回复未能完成。');
+          case 'done': {
+            const follow = isAtEnd();
+            // The saved final answer can omit text emitted before a tool call.
+            if (typeof event.text === 'string' && event.text) content.data = event.text;
+            if (follow) scrollToEnd();
+            return true;
+          }
+        }
+        return false;
+      });
+      completed = true;
+    } catch (error) {
+      if (draftId === null && currentId() !== null && !assistant) {
+        drafts.delete(null);
+        drafts.set(currentId(), ui.input.value);
+      }
+      setText(ui.error, messageFor(error, '回复意外中断。请检查本地 Agent 是否仍在运行。'));
+    } finally {
+      closeApproval();
+      if (assistant) {
+        if (!assistant.body.textContent) assistant.message.remove();
+        else assistant.copy.hidden = !copyAvailable;
+        renderConversation();
+      }
+      if (completed) {
+        ui.status.textContent = '回复已完成。';
+        await refreshSessions();
+      } else {
+        ui.status.textContent = '';
+      }
+      state.stream = false;
+      syncControls();
+      if (document.activeElement === document.body && !mobile.matches && !ui.input.disabled) {
+        ui.input.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  ui.openDrawer.addEventListener('click', openDrawer);
+  ui.closeDrawer.addEventListener('click', () => closeDrawer());
+  ui.backdrop.addEventListener('click', () => closeDrawer());
+  mobile.addEventListener('change', () => {
+    const focusInSidebar = ui.sidebar.contains(document.activeElement);
+    closeDrawer(false);
+    if (focusInSidebar && mobile.matches) ui.openDrawer.focus({ preventScroll: true });
+    fitInput();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && ui.sidebar.classList.contains('is-open')) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  });
+  ui.newSession.addEventListener('click', () => void navigateTo(null));
+  ui.branch.addEventListener('click', () => void branchCurrent());
+  ui.delete.addEventListener('click', openDelete);
+  ui.cancelDelete.addEventListener('click', cancelDelete);
+  ui.confirmDelete.addEventListener('click', () => void confirmDelete());
+  ui.deleteDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    cancelDelete();
+  });
+  ui.sessionList.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-session-id]');
+    if (button) void navigateTo(button.dataset.sessionId);
+  });
+  ui.retry.addEventListener('click', () => void loadSessions());
+  ui.examples.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-prompt]');
+    if (!button || !canChat()) return;
+    const draft = ui.input.value;
+    ui.input.value = draft.trim() ? `${draft}\n${button.dataset.prompt}` : button.dataset.prompt;
+    ui.input.dispatchEvent(new Event('input'));
+    ui.input.focus();
+  });
+  ui.input.addEventListener('compositionstart', () => { composing = true; });
+  ui.input.addEventListener('compositionend', () => { composing = false; });
+  ui.input.addEventListener('input', () => {
+    if (ui.input.value) drafts.set(currentId(), ui.input.value);
+    else drafts.delete(currentId());
+    fitInput();
+    syncControls();
+  });
+  ui.input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+        event.isComposing || composing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!ui.send.disabled) ui.composer.requestSubmit();
+  });
+  ui.composer.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void sendMessage();
+  });
+  ui.deny.addEventListener('click', () => void submitApproval(false));
+  ui.allow.addEventListener('click', () => void submitApproval(true));
+  ui.dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    void submitApproval(false);
+  });
+
+  closeDrawer(false);
+  void loadSessions();
+})();
