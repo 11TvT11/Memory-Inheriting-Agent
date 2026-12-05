@@ -72,6 +72,13 @@ class EditCodeTests(WorkspaceCase):
             dev.edit_code(self.relative, "VALUE = 1", "VALUE = 2", approve=self.approve, root=self.root)
         self.approve.assert_not_called()
 
+    def test_permission_failure_after_approval_explains_the_sandbox(self):
+        (self.root / "2-1/2026/晋升赛").mkdir(parents=True)
+        with patch("pathlib.Path.open", side_effect=PermissionError):
+            with self.assertRaisesRegex(ToolError, "写权限"):
+                dev.edit_code("2-1/2026/晋升赛/brief.json", new_text="{}\n",
+                              approve=self.approve, root=self.root, policy="workspace")
+
     def test_workspace_policy_creates_nested_json_configs(self):
         (self.root / "2-1/2026/晋升赛").mkdir(parents=True)
         result = dev.edit_code("2-1/2026/晋升赛/brief.json", new_text='{"version": 1}\n',

@@ -247,6 +247,9 @@ def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root
                 finally:
                     if staged is not None:
                         staged.unlink(missing_ok=True)
+        except PermissionError:
+            raise ToolError("服务进程没有该目录的写权限（目录只读、被占用，或服务是被沙箱/受限账户启动的）。"
+                            "请在普通终端重启服务后重试。") from None
         except OSError:
             raise ToolError("无法完成已批准的写入，请检查目标文件状态。") from None
     return {"status": "created" if create else "updated", "path": relative, "action": "edit_code"}
