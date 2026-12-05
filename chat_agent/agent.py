@@ -66,8 +66,8 @@ SYSTEM_PROMPT = (
     "回复用便于阅读的自然格式；仅在用户要求或确有帮助时用表格。\n\n"
     "工具调用只用接口提供的函数调用机制；不要把 <｜｜DSML｜｜> 之类的调用标记写进正文。"
 )
-MAX_TOOL_ROUNDS = 6
-MAX_TOOL_CALLS = 6
+MAX_TOOL_ROUNDS = 20
+MAX_TOOL_CALLS = 30
 BASE_TOOLS = [WEB_SEARCH_TOOL, FETCH_TOOL, HAOJIAO_SCHEDULE_TOOL, SCHEDULE_TOOL, TABLE_TOOL, FILE_TOOL, CLI_TOOL, COPY_EXTERNAL_TOOL, EDIT_TOOL, TEST_TOOL,
               LIST_SKILLS_TOOL, READ_SKILL_TOOL, PAPER_CUT_TOOL]
 SHANGHAI = timezone(timedelta(hours=8))
@@ -394,8 +394,10 @@ class ChatAgent:
                 if not calls and not answer.strip():
                     raise ChatError("DeepSeek 把工具调用写成了无法解析的文本标记；本轮未保存，请重试。")
             if calls:
-                if round_index == MAX_TOOL_ROUNDS or not isinstance(calls, list) or len(calls) > calls_left:
-                    raise ChatError("这次请求达到工具调用上限。请缩小范围后重试。")
+                if round_index == MAX_TOOL_ROUNDS or not isinstance(calls, list):
+                    raise ChatError(
+                        f"这次请求用完了 {MAX_TOOL_ROUNDS} 轮工具往返额度。已完成的步骤都保留在会话里；"
+                        "回复「继续」即可开始新一轮额度，或把任务拆成更小的步骤。")
                 call_ids = []
                 for call in calls:
                     call_id = call.get("id") if isinstance(call, dict) else None
@@ -403,9 +405,13 @@ class ChatAgent:
                         raise ChatError("DeepSeek 返回了无效或重复的工具调用 ID。")
                     seen_ids.add(call_id)
                     call_ids.append(call_id)
-                calls_left -= len(calls)
+                # Run what fits this turn's budget; answer the rest with an explicit
+                # error so the protocol stays valid and the model can summarize.
+                executed = calls[:calls_left]
+                skipped = calls[calls_left:]
+                calls_left -= len(executed)
                 current.append({"role": "assistant", "content": answer, "tool_calls": calls})
-                for call, call_id in zip(calls, call_ids):
+                for call, call_id in zip(executed, call_ids):
                     function = call.get("function")
                     if snapshot is not None and isinstance(function, dict) and function.get("name") == "save_session_goal":
                         try:
@@ -423,6 +429,16 @@ class ChatAgent:
                         "role": "tool", "tool_call_id": call_id,
                         "content": json.dumps(result, ensure_ascii=False),
                     })
+                for call_id in call_ids[len(executed):]:
+                    current.append({
+                        "role": "tool", "tool_call_id": call_id,
+                        "content": json.dumps({
+                            "error": f"本轮 {MAX_TOOL_CALLS} 次工具调用额度已用完，这一项没有执行。"
+                                     "请先总结已完成的结果；用户回复「继续」后再执行剩余步骤。"},
+                            ensure_ascii=False),
+                    })
+                if skipped and on_notice is not None:
+                    on_notice(f"本轮工具调用额度（{MAX_TOOL_CALLS} 次）已用完，剩余步骤等你回复「继续」后再做。")
                 continue
 
             if combined_schedule:

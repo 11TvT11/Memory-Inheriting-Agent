@@ -283,6 +283,22 @@ class ChatAgentTests(unittest.TestCase):
             session = store.create_session()
             self.assertEqual(session.info()["workspace"], str(Path(__file__).resolve().parents[1]))
 
+    @patch("chat_agent.agent.MAX_TOOL_CALLS", 2)
+    def test_tool_budget_skips_extra_calls_but_keeps_the_turn_alive(self):
+        agent = ChatAgent("test-key")
+        notices = []
+        calls = [named_call(f"read-{index}", "read_local_file", path=f"f{index}.txt") for index in range(3)]
+        with patch.object(agent, "_completion", side_effect=[
+            {"content": None, "tool_calls": calls},
+            {"content": "先总结到这里。", "tool_calls": []},
+        ]), patch.object(agent, "_run_tool", return_value={"ok": True}) as runner:
+            answer = agent.reply("读三个文件", on_notice=notices.append)
+        self.assertEqual(answer, "先总结到这里。")
+        self.assertEqual(runner.call_count, 2)
+        self.assertIn("额度", notices[0])
+        logged = json.dumps(agent._messages, ensure_ascii=False)
+        self.assertIn("没有执行", logged)
+
     def test_dsml_markup_is_parsed_into_calls_and_never_shown(self):
         calls, text = parse_dsml_calls("先看看目录。\n" + DSML_CALL)
         self.assertEqual(len(calls), 1)

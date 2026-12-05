@@ -180,7 +180,7 @@ class WebTests(unittest.TestCase):
 
     def test_workspace_must_be_an_existing_absolute_directory(self):
         session = self.create()
-        file = Path(tempfile.mkdtemp(dir=Path.cwd())) / "note.txt"
+        file = self._workspace("file-host") / "note.txt"
         file.write_text("x", encoding="utf-8")
         for workspace in ("relative/dir", str(file.parent / "missing"), str(file)):
             with self.subTest(workspace=workspace):
