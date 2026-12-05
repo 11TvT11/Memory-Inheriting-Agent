@@ -33,6 +33,21 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertEqual(self.store.open_session(branch.id).snapshot().last_turn, 2)
         self.assertEqual(self.store.list_sessions()[0]["parent_id"], self.source.id)
 
+    def test_branch_keeps_the_name_and_workspace_of_its_source(self):
+        folder = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(folder.cleanup)
+        workspace = Path(folder.name) / "workspace"
+        workspace.mkdir()
+        source = self.store.create_session(title="赛程整理", workspace=str(workspace))
+        branch = self.store.branch_session(source.id)
+        self.assertEqual(branch.info()["parent_id"], source.id)
+        self.assertEqual(branch.info()["title"], "赛程整理")
+        self.assertEqual(branch.info()["workspace"], str(workspace.resolve()))
+        self.store.update_session(branch.id, title="分支改名", workspace=str(folder.name))
+        self.assertEqual(branch.info()["title"], "分支改名")
+        self.assertEqual(branch.info()["workspace"], str(Path(folder.name).resolve()))
+        self.assertEqual(self.store.open_session(source.id).info()["title"], "赛程整理")
+
     def test_delete_removes_from_index_and_rejects_stale_handle_without_reusing_id(self):
         self.source.save_turn(0, turn("保留于本地回收站"))
         last = self.store.create_session()

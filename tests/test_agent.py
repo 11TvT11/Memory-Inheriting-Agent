@@ -1,10 +1,13 @@
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from chat_agent.agent import API_URL, BASE_TOOLS, DEFAULT_MODEL, SYSTEM_PROMPT, ChatAgent, ChatError
+from chat_agent.memory import MemoryError as SessionError, MemoryStore
 from chat_agent.table_tools import TableError
 
 
@@ -223,7 +226,7 @@ class ChatAgentTests(unittest.TestCase):
             self.assertIn("error", agent._run_tool(call, {}, "跑测试", approve))
             run_tests.assert_not_called()
             agent._run_tool(named_call("tests-2", "run_project_tests"), {}, "跑测试", approve)
-            run_tests.assert_called_once_with(approve=approve, secret="test-key")
+            run_tests.assert_called_once_with(approve=approve, secret="test-key", root=agent.workspace)
 
     @patch("chat_agent.agent.extract_web_table", return_value={"source": "saved_html", "rows": [["小林"]]})
     @patch("chat_agent.agent.urlopen")
@@ -243,6 +246,31 @@ class ChatAgentTests(unittest.TestCase):
         extract.assert_called_once_with(html_file=path)
         self.assertEqual(agent.reply("再读取一次。"), "请重新指定文件。")
         extract.assert_called_once()
+
+    @patch("chat_agent.agent.read_local_file")
+    def test_file_tools_use_the_session_workspace_as_root(self, read_file):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            workspace = root / "project"
+            workspace.mkdir()
+            session = MemoryStore(root / "memory").create_session(title="工作区测试", workspace=str(workspace))
+            agent = ChatAgent("test-key", session=session)
+            self.assertEqual(agent.workspace, workspace.resolve())
+            self.assertEqual(session.info()["workspace"], str(workspace.resolve()))
+            agent._run_tool(named_call("read", "read_local_file", path="notes.md"), {}, "看看说明")
+        read_file.assert_called_once_with(path="notes.md", root=workspace.resolve(), secret="test-key")
+        self.assertEqual(ChatAgent("test-key").workspace, Path(__file__).resolve().parents[1])
+        self.assertEqual(agent._edit_policy, "workspace")
+
+    def test_workspace_must_be_an_absolute_directory_path(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            store = MemoryStore(Path(tmp) / "memory")
+            with self.assertRaises(SessionError):
+                store.create_session(workspace="relative/dir")
+            with self.assertRaises(SessionError):
+                store.create_session(title="两行\n标题")
+            session = store.create_session()
+            self.assertEqual(session.info()["workspace"], str(Path(__file__).resolve().parents[1]))
 
 
 if __name__ == "__main__":

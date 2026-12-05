@@ -15,6 +15,7 @@ from uuid import uuid4
 from typing import List, Tuple
 
 MEMORY_DIR = Path(__file__).resolve().parents[1] / "memory"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Effectively no turn-count cap: the 10M token budget below drives compression.
 RECENT_TURNS = 10_000
 # Model context window in tokens. Compression only runs when a request would
@@ -123,6 +124,28 @@ def _local_entry(path, mode, *, optional=False):
     return info
 
 
+def _clean_title(title):
+    """Session names travel into INDEX.md and the UI; keep them single-line and bounded."""
+    if not isinstance(title, str):
+        raise MemoryError("会话名称必须是文本。")
+    title = title.strip()
+    if len(title) > 120 or any(ord(char) < 32 for char in title):
+        raise MemoryError("会话名称须为不超过 120 字符的单行文本。")
+    return title
+
+
+def _normalize_workspace(value):
+    """Workspace roots are absolute directories; the callers verify existence."""
+    if value is None:
+        return str(PROJECT_ROOT)
+    if not isinstance(value, str) or not value.strip() or len(value) > 2048:
+        raise MemoryError("工作区必须是有效的绝对路径。")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise MemoryError("工作区必须是绝对路径。")
+    return str(path.resolve())
+
+
 class MemoryStore:
     def __init__(self, root=MEMORY_DIR):
         self.root = Path(root)
@@ -193,19 +216,27 @@ class MemoryStore:
         if goal_info:
             stamps.append(goal_info.st_mtime)
         parent_id = None
+        title = title if title != "未设置目标" else ""
+        workspace = str(PROJECT_ROOT)
         meta = path / "meta.json"
         meta_info = _local_entry(meta, stat.S_ISREG, optional=True)
         if meta_info:
             try:
                 if meta_info.st_size > 1024:
                     raise ValueError
-                parent_id = json.loads(meta.read_text(encoding="utf-8"))["parent_id"]
-                if not isinstance(parent_id, str) or not SESSION_ID.fullmatch(parent_id):
+                metadata = json.loads(meta.read_text(encoding="utf-8"))
+                parent_id = metadata.get("parent_id")
+                if parent_id is not None and (not isinstance(parent_id, str) or not SESSION_ID.fullmatch(parent_id)):
                     raise ValueError
+                if isinstance(metadata.get("title"), str):
+                    title = metadata["title"][:120]
+                if isinstance(metadata.get("workspace"), str) and metadata["workspace"]:
+                    workspace = metadata["workspace"]
             except (ValueError, KeyError, TypeError):
                 raise MemoryError("会话分支信息无效。") from None
         updated_at = datetime.fromtimestamp(max(stamps), tz=timezone.utc).isoformat(timespec="seconds")
-        return {"id": path.name, "title": title, "status": status, "updated_at": updated_at, "parent_id": parent_id}
+        return {"id": path.name, "title": title, "status": status, "updated_at": updated_at,
+                "parent_id": parent_id, "workspace": workspace}
 
     def _high_water(self):
         counter = self.root / ".last-session-id"
@@ -243,10 +274,15 @@ class MemoryStore:
                 raise
         return MemorySession(self, number)
 
-    def create_session(self):
+    def create_session(self, title="", workspace=None):
+        title, workspace = _clean_title(title), _normalize_workspace(workspace)
         try:
             with self._mutation():
-                return self._publish(lambda staged: _atomic_write(staged / "goal.md", DEFAULT_GOAL))
+                def populate(staged):
+                    _atomic_write(staged / "goal.md", DEFAULT_GOAL)
+                    metadata = {"title": title, "workspace": workspace}
+                    _atomic_write(staged / "meta.json", json.dumps(metadata, ensure_ascii=False) + "\n")
+                return self._publish(populate)
         except (OSError, UnicodeError):
             raise MemoryError("无法创建本地会话，请检查 memory 目录权限。") from None
 
@@ -254,6 +290,7 @@ class MemoryStore:
         try:
             with self._mutation():
                 source = self.open_session(source_id)
+                source_info = self._session_info(source.path)
                 def populate(staged):
                     paths = []
                     if _local_entry(source.goal_file, stat.S_ISREG, optional=True):
@@ -278,7 +315,9 @@ class MemoryStore:
                                 dst.write(data)
                     if not (staged / "goal.md").is_file():
                         _atomic_write(staged / "goal.md", DEFAULT_GOAL)
-                    _atomic_write(staged / "meta.json", json.dumps({"parent_id": source.id}) + "\n")
+                    _atomic_write(staged / "meta.json", json.dumps(
+                        {"parent_id": source.id, "title": source_info["title"], "workspace": source_info["workspace"]},
+                        ensure_ascii=False) + "\n")
                 return self._publish(populate)
         except (OSError, UnicodeError):
             raise MemoryError("无法复制当前会话，原会话不受影响。") from None
@@ -315,6 +354,21 @@ class MemoryStore:
             raise MemoryError("无法打开本地会话，请检查 memory 目录权限。") from None
         raise MemoryError(f"没有找到会话 {session_id}。")
 
+    def update_session(self, session_id, *, title=None, workspace=None):
+        title = _clean_title(title) if title is not None else None
+        workspace = _normalize_workspace(workspace) if workspace is not None else None
+        with self._mutation():
+            session = self.open_session(session_id)
+            info = self._session_info(session.path)
+            metadata = {"title": info.get("title", ""), "workspace": info.get("workspace", str(PROJECT_ROOT))}
+            if title is not None:
+                metadata["title"] = title
+            if workspace is not None:
+                metadata["workspace"] = workspace
+            _atomic_write(session.path / "meta.json", json.dumps(metadata, ensure_ascii=False) + "\n")
+            self._write_index()
+            return session
+
     def _write_index(self):
         lines = ["# 总记忆索引", "", "本索引列出本地记忆文件，不发送给模型。时间为 UTC。", ""]
         for path in self._session_paths():
@@ -338,6 +392,11 @@ class MemorySession:
         self.raw = self.path / "raw"
         self.episodes = self.path / "episodes"
         self.goal_file = self.path / "goal.md"
+
+    def info(self):
+        """Current metadata (title, workspace, branch origin) for this session."""
+        self.store.open_session(self.id)
+        return self.store._session_info(self.path)
 
     @staticmethod
     def _files(directory, pattern):

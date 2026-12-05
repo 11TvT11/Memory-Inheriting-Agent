@@ -1,5 +1,6 @@
 import http.client
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -146,6 +147,71 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.read_json("GET", path)[0], 404)
         self.assertEqual(self.read_json("POST", path + "/chat", {"text": "不会保存"})[0], 404)
         self.assertEqual(self.read_json("GET", "/api/sessions/" + branch["session"]["id"])[1]["messages"], branch["messages"])
+
+    def _workspace(self, name="project"):
+        directory = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / name
+        path.mkdir()
+        return path
+
+    def test_session_name_and_workspace_can_be_chosen_at_creation_and_changed_later(self):
+        first, second = self._workspace("alpha"), self._workspace("beta")
+        status, data = self.read_json("POST", "/api/sessions", {"title": "赛程整理", "workspace": str(first)})
+        self.assertEqual(status, 201)
+        info = data["session"]
+        self.assertEqual(info["title"], "赛程整理")
+        self.assertEqual(info["workspace"], str(first.resolve()))
+        listing = self.read_json("GET", "/api/sessions")[1]
+        self.assertEqual(listing["sessions"][0]["workspace"], str(first.resolve()))
+        self.assertEqual(listing["default_workspace"], str(Path(__file__).resolve().parents[1]))
+
+        path = f"/api/sessions/{info['id']}/settings"
+        status, data = self.read_json("POST", path, {"title": "改名后的会话"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["session"]["title"], "改名后的会话")
+        self.assertEqual(data["session"]["workspace"], str(first.resolve()))
+        status, data = self.read_json("POST", path, {"workspace": str(second)})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["session"]["workspace"], str(second.resolve()))
+        self.assertEqual(data["session"]["title"], "改名后的会话")
+        self.assertEqual(self.read_json("GET", f"/api/sessions/{info['id']}")[1]["session"]["workspace"], str(second.resolve()))
+        self.assertEqual(self.read_json("POST", path, {"title": "  "})[1]["session"]["title"], "")
+
+    def test_workspace_must_be_an_existing_absolute_directory(self):
+        session = self.create()
+        file = Path(tempfile.mkdtemp(dir=Path.cwd())) / "note.txt"
+        file.write_text("x", encoding="utf-8")
+        for workspace in ("relative/dir", str(file.parent / "missing"), str(file)):
+            with self.subTest(workspace=workspace):
+                status, data = self.read_json("POST", "/api/sessions", {"workspace": workspace})
+                self.assertEqual(status, 400)
+                self.assertIn("工作区", data["error"])
+                self.assertEqual(self.read_json("POST", f"/api/sessions/{session}/settings", {"workspace": workspace})[0], 400)
+        self.assertEqual(self.read_json("POST", "/api/sessions", {"workspace": ""})[1]["session"]["workspace"],
+                         str(Path(__file__).resolve().parents[1]))
+        self.assertEqual(self.read_json("GET", "/api/sessions/99")[0], 404)
+
+    def test_workspace_endpoint_validates_a_path_without_creating_a_session(self):
+        workspace = self._workspace("checked")
+        status, data = self.read_json("POST", "/api/workspace", {"workspace": str(workspace)})
+        self.assertEqual((status, data), (200, {"workspace": str(workspace.resolve())}))
+        self.assertEqual(self.read_json("POST", "/api/workspace", {"workspace": "nope"})[0], 400)
+        self.assertEqual(self.read_json("POST", "/api/workspace", {"path": str(workspace)})[0], 400)
+        self.assertEqual(self.read_json("GET", "/api/sessions")[1]["sessions"], [])
+
+    def test_static_page_offers_workspace_and_rename_controls(self):
+        body = self.request("GET", "/", auth=False).read().decode()
+        for marker in ("new-session-workspace", "settings-workspace", "edit-session", "会话设置"):
+            self.assertIn(marker, body)
+        self.assertIn("edit-session", self.request("GET", "/app.js", auth=False).read().decode())
+
+    def test_every_element_the_browser_script_uses_exists_in_the_page(self):
+        static = Path(__file__).resolve().parents[1] / "chat_agent" / "web_static"
+        script = (static / "app.js").read_text(encoding="utf-8")
+        page = (static / "index.html").read_text(encoding="utf-8")
+        for name in sorted(set(re.findall(r"byId\('([^']+)'\)", script))):
+            self.assertIn(f'id="{name}"', page, f"app.js reads #{name} but index.html has no such element")
 
     def test_chat_without_api_key_returns_friendly_error(self):
         session = self.create()

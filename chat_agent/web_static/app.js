@@ -9,7 +9,13 @@
     newSession: byId('new-session'), sessionList: byId('session-list'), historyHint: byId('history-hint'),
     title: byId('chat-title'), details: byId('chat-details'), model: byId('model-badge'),
     branchOrigin: byId('branch-origin'), sessionActions: byId('session-actions'),
-    branch: byId('branch-session'), delete: byId('delete-session'),
+    editSession: byId('edit-session'), branch: byId('branch-session'), delete: byId('delete-session'),
+    newDialog: byId('new-session-dialog'), newForm: byId('new-session-form'), newName: byId('new-session-name'),
+    newWorkspace: byId('new-session-workspace'), newError: byId('new-session-error'),
+    cancelNew: byId('cancel-new-session'), confirmNew: byId('confirm-new-session'),
+    settingsDialog: byId('settings-dialog'), settingsForm: byId('settings-form'), settingsName: byId('settings-name'),
+    settingsWorkspace: byId('settings-workspace'), settingsError: byId('settings-error'),
+    cancelSettings: byId('cancel-settings'), saveSettings: byId('save-settings'),
     deleteDialog: byId('delete-dialog'), deleteTitle: byId('delete-session-title'), deleteId: byId('delete-session-id'),
     deleteError: byId('delete-error'), cancelDelete: byId('cancel-delete'), confirmDelete: byId('confirm-delete'),
     connectionPanel: byId('connection-panel'), connectionMessage: byId('connection-message'),
@@ -26,8 +32,8 @@
   const mobile = window.matchMedia('(max-width: 700px)');
   const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
   const state = {
-    sessions: [], session: null, model: '', configured: null,
-    connectionError: '', busy: false, stream: false, approval: null, deletion: null,
+    sessions: [], session: null, model: '', configured: null, defaultWorkspace: '',
+    connectionError: '', busy: false, stream: false, approval: null, deletion: null, dialog: null,
   };
   const drafts = new Map();
   let composing = false;
@@ -73,7 +79,7 @@
   }
 
   function sessionLocked() {
-    return Boolean(state.busy || state.stream || state.deletion);
+    return Boolean(state.busy || state.stream || state.deletion || state.dialog);
   }
 
   function canChat() {
@@ -84,6 +90,7 @@
     const locked = sessionLocked();
     const persisted = currentId() !== null;
     ui.sessionActions.hidden = !persisted;
+    ui.editSession.disabled = !persisted || locked;
     ui.branch.disabled = ui.delete.disabled = !persisted || locked;
     ui.newSession.disabled = state.configured === null || locked;
     ui.retry.disabled = locked;
@@ -97,6 +104,16 @@
   function sessionTitle(session) {
     const title = typeof session.title === 'string' ? session.title.trim() : '';
     return title && title !== '未设置目标' ? title : `会话 ${session.id}`;
+  }
+
+  function sessionWorkspace(session) {
+    const value = typeof session?.workspace === 'string' ? session.workspace.trim() : '';
+    return value || state.defaultWorkspace;
+  }
+
+  function workspaceLabel(path) {
+    const parts = path.split(/[\\/]+/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : path;
   }
 
   function branchMetadata(session) {
@@ -113,6 +130,8 @@
       const date = new Date(session.updated_at);
       if (Number.isFinite(date.getTime())) details.push(dateFormat.format(date));
     }
+    const workspace = sessionWorkspace(session);
+    if (workspace) details.push(workspaceLabel(workspace));
     return details;
   }
 
@@ -160,6 +179,15 @@
     ui.title.textContent = state.session ? sessionTitle(state.session) : '新会话';
     const details = state.session ? [`会话编号 ${state.session.id}`, ...sessionMetadata(state.session)] : [];
     setText(ui.details, details.join(' · '));
+    const workspace = state.session ? sessionWorkspace(state.session) : '';
+    if (state.session && workspace) {
+      ui.details.title = `工作区：${workspace}`;
+      ui.details.textContent = `${details.join(' · ')} · 工作区 ${workspace}`;
+      ui.details.dataset.workspace = workspace;
+    } else {
+      ui.details.removeAttribute('title');
+      ui.details.dataset.workspace = '';
+    }
     const origin = branchMetadata(state.session);
     setText(ui.branchOrigin, origin);
     ui.branchOrigin.title = origin;
@@ -184,6 +212,7 @@
       state.sessions = data.sessions.filter(sessionId);
       state.model = typeof data.model === 'string' ? data.model : '';
       state.configured = data.configured;
+      state.defaultWorkspace = typeof data.default_workspace === 'string' ? data.default_workspace : '';
       state.connectionError = '';
       state.session = state.sessions.find((session) => session.id === currentId()) || state.session;
     } catch (error) {
@@ -212,9 +241,110 @@
     renderSessions();
   }
 
-  async function createSession() {
-    const data = await request('/api/sessions', { json: {} });
+  async function createSession(options = {}) {
+    const data = await request('/api/sessions', {
+      json: { title: options.title || '', workspace: options.workspace || state.defaultWorkspace },
+    });
     saveSession(data?.session);
+    return data?.session;
+  }
+
+  function closeNewDialog() {
+    if (state.dialog === 'new' && ui.confirmNew.disabled) return;
+    state.dialog = null;
+    if (ui.newDialog.open) ui.newDialog.close();
+    setText(ui.newError, '');
+    syncControls();
+    ui.newSession.focus({ preventScroll: true });
+  }
+
+  function openNewDialog() {
+    if (state.configured !== true || sessionLocked()) return;
+    state.dialog = 'new';
+    ui.newName.value = '';
+    ui.newWorkspace.value = state.defaultWorkspace;
+    ui.confirmNew.disabled = false;
+    setText(ui.newError, '');
+    syncControls();
+    ui.newDialog.showModal();
+    ui.newName.focus();
+  }
+
+  async function submitNewDialog() {
+    if (state.dialog !== 'new' || ui.confirmNew.disabled) return;
+    const title = ui.newName.value.trim();
+    const workspace = ui.newWorkspace.value.trim();
+    if (title.length > 120) {
+      setText(ui.newError, '会话名称不能超过 120 个字符。');
+      return;
+    }
+    ui.confirmNew.disabled = ui.cancelNew.disabled = true;
+    setText(ui.newError, '');
+    try {
+      await createSession({ title, workspace });
+    } catch (error) {
+      ui.confirmNew.disabled = ui.cancelNew.disabled = false;
+      setText(ui.newError, messageFor(error, '无法创建会话，请重试。'));
+      ui.newWorkspace.focus();
+      return;
+    }
+    ui.confirmNew.disabled = ui.cancelNew.disabled = false;
+    state.dialog = null;
+    ui.newDialog.close();
+    setConversation(null);
+    restoreDraft();
+    ui.status.textContent = '已创建会话。';
+    if (!mobile.matches && !ui.input.disabled) ui.input.focus({ preventScroll: true });
+  }
+
+  function closeSettingsDialog() {
+    if (state.dialog === 'settings' && ui.saveSettings.disabled) return;
+    state.dialog = null;
+    if (ui.settingsDialog.open) ui.settingsDialog.close();
+    setText(ui.settingsError, '');
+    syncControls();
+    ui.editSession.focus({ preventScroll: true });
+  }
+
+  function openSettingsDialog() {
+    if (!currentId() || sessionLocked()) return;
+    state.dialog = 'settings';
+    ui.settingsName.value = sessionTitle(state.session) === `会话 ${state.session.id}` ? '' : state.session.title;
+    ui.settingsWorkspace.value = sessionWorkspace(state.session);
+    ui.saveSettings.disabled = ui.cancelSettings.disabled = false;
+    setText(ui.settingsError, '');
+    syncControls();
+    ui.settingsDialog.showModal();
+    ui.settingsName.focus();
+    ui.settingsName.select();
+  }
+
+  async function submitSettingsDialog() {
+    const id = currentId();
+    if (state.dialog !== 'settings' || !id || ui.saveSettings.disabled) return;
+    const title = ui.settingsName.value.trim();
+    const workspace = ui.settingsWorkspace.value.trim();
+    if (title.length > 120) {
+      setText(ui.settingsError, '会话名称不能超过 120 个字符。');
+      return;
+    }
+    ui.saveSettings.disabled = ui.cancelSettings.disabled = true;
+    setText(ui.settingsError, '');
+    try {
+      const data = await request(`${sessionPath(id)}/settings`, { json: { title, workspace } });
+      if (sessionId(data?.session) !== id) throw new RequestError('本地 Agent 返回了无法识别的会话信息。');
+      saveSession(data.session);
+    } catch (error) {
+      ui.saveSettings.disabled = ui.cancelSettings.disabled = false;
+      setText(ui.settingsError, messageFor(error, '无法保存会话设置，请重试。'));
+      ui.settingsWorkspace.focus();
+      return;
+    }
+    ui.saveSettings.disabled = ui.cancelSettings.disabled = false;
+    state.dialog = null;
+    ui.settingsDialog.close();
+    ui.status.textContent = '会话设置已保存。';
+    ui.main.focus({ preventScroll: true });
   }
 
   function renderConversation() {
@@ -607,12 +737,32 @@
     fitInput();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && ui.sidebar.classList.contains('is-open')) {
+    if (event.key !== 'Escape') return;
+    if (ui.sidebar.classList.contains('is-open')) {
       event.preventDefault();
       closeDrawer();
     }
   });
-  ui.newSession.addEventListener('click', () => void navigateTo(null));
+  ui.newSession.addEventListener('click', openNewDialog);
+  ui.editSession.addEventListener('click', openSettingsDialog);
+  ui.cancelNew.addEventListener('click', closeNewDialog);
+  ui.newForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void submitNewDialog();
+  });
+  ui.newDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeNewDialog();
+  });
+  ui.cancelSettings.addEventListener('click', closeSettingsDialog);
+  ui.settingsForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void submitSettingsDialog();
+  });
+  ui.settingsDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeSettingsDialog();
+  });
   ui.branch.addEventListener('click', () => void branchCurrent());
   ui.delete.addEventListener('click', openDelete);
   ui.cancelDelete.addEventListener('click', cancelDelete);

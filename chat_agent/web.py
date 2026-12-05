@@ -8,6 +8,7 @@ import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import stat
 from threading import Event, Lock
 from time import monotonic
 
@@ -15,12 +16,13 @@ from dotenv import load_dotenv
 
 from .agent import DEFAULT_MODEL, ChatAgent, ChatError
 from .memory import TURN_FILE, MemoryError, MemoryStore
+from .safe_tools import PROJECT_ROOT
 from .schedule_answer import supplemental_schedule_answer
 
 HOST = "127.0.0.1"
 PORT = 8765
 STATIC = Path(__file__).with_name("web_static")
-SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete))?")
+SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings))?")
 APPROVAL_ROUTE = re.compile(r"/api/approvals/([a-f0-9]{32})")
 ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
 MAX_MESSAGE = 20_000
@@ -28,6 +30,10 @@ MAX_REQUEST = 128 * 1024
 MAX_TURNS = 100
 MAX_HISTORY_CHARS = 320_000
 APPROVAL_SECONDS = 90
+
+
+class WorkspaceError(MemoryError):
+    """The requested workspace path is invalid; report it as a bad request."""
 
 
 def read_transcript(session):
@@ -195,7 +201,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/sessions":
                 self._json(200, {"sessions": self.server.store.list_sessions(), "model": self.server.model,
-                                 "configured": bool(self.server.api_key)})
+                                 "configured": bool(self.server.api_key),
+                                 "default_workspace": str(PROJECT_ROOT)})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
             if match and not match[2]:
@@ -216,12 +223,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "请求格式无效或超过大小限制。"})
             return
         try:
-            if self.path == "/api/sessions" and not data:
+            if self.path == "/api/sessions":
                 if not self.server.chat_lock.acquire(blocking=False):
                     self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
                     return
                 try:
-                    session = self.server.store.create_session()
+                    title = data.get("title", "")
+                    workspace = data.get("workspace")
+                    if not isinstance(title, str) or len(title) > 120 or not isinstance(workspace, (str, type(None))):
+                        self._json(400, {"error": "会话名称或工作区格式无效。"})
+                        return
+                    if isinstance(workspace, str) and not workspace.strip():
+                        workspace = None
+                    if workspace is not None:
+                        workspace = self._validate_workspace(workspace)
+                    session = self.server.store.create_session(title=title.strip(), workspace=workspace)
                     info = self._session_info(session)
                 finally:
                     self.server.chat_lock.release()
@@ -235,6 +251,15 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(409, {"error": "此次审批已过期或已经处理。"})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
+            if match and match[2] == "settings":
+                self._update_settings(match[1], data)
+                return
+            if self.path == "/api/workspace":
+                if data.keys() != {"workspace"}:
+                    self._json(400, {"error": "工作区参数无效。"})
+                    return
+                self._json(200, {"workspace": self._validate_workspace(data["workspace"])})
+                return
             if match and match[2] in {"branch", "delete"}:
                 self._mutate_session(match[1], match[2], data)
                 return
@@ -249,10 +274,47 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._chat(match[1], text.strip())
                 return
+        except WorkspaceError as exc:
+            self._json(400, {"error": str(exc)})
+            return
         except MemoryError as exc:
             self._json(404 if str(exc).startswith("没有找到会话") else 500, {"error": str(exc)})
             return
         self._json(404, {"error": "未找到接口，或参数不符合请求格式。"})
+
+    @staticmethod
+    def _validate_workspace(value):
+        if not isinstance(value, str) or not value or len(value) > 2048:
+            raise WorkspaceError("工作区必须是有效的绝对路径。")
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise WorkspaceError("工作区必须是绝对路径。")
+        try:
+            path = path.resolve(strict=True)
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise WorkspaceError("工作区必须是普通目录，不能是链接目录。")
+        except OSError:
+            raise WorkspaceError("工作区不存在或无法访问。") from None
+        return str(path)
+
+    def _update_settings(self, session_id, data):
+        if set(data) - {"title", "workspace"} or not data:
+            self._json(400, {"error": "会话设置参数无效。"})
+            return
+        title = data.get("title")
+        workspace = data.get("workspace")
+        if title is not None and (not isinstance(title, str) or len(title) > 120):
+            self._json(400, {"error": "会话名称无效。"})
+            return
+        if isinstance(workspace, str) and not workspace.strip():
+            workspace = None
+        if workspace is not None:
+            workspace = self._validate_workspace(workspace)
+        session = self.server.store.update_session(session_id,
+                                                    title=title.strip() if title is not None else None,
+                                                    workspace=workspace)
+        self._json(200, {"session": self._session_info(session)})
 
     def _mutate_session(self, session_id, action, data):
         if (action == "branch" and data) or (action == "delete" and (data.keys() != {"confirm"} or data["confirm"] is not True)):

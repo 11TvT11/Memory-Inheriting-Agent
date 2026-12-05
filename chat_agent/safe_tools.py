@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+import shutil
 import unicodedata
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
@@ -28,6 +29,7 @@ SECRET_PATTERN = re.compile(
 CLI_ACTIONS = (
     "list_directory", "file_info", "python_version", "git_version", "make_directory", "create_empty_file",
 )
+COPY_MAX_FILES = 2000
 
 
 def _tool(name, description, properties, required):
@@ -46,6 +48,10 @@ CLI_TOOL = _tool("run_cli", "执行固定的工作区 CLI 操作，不接收任�
     "action": {"type": "string", "enum": list(CLI_ACTIONS)},
     "path": {"type": "string", "description": "目录、文件或新建目标的工作区相对路径；版本操作不传路径。"},
 }, ["action"])
+COPY_EXTERNAL_TOOL = _tool("copy_external_readonly", "读取工作区外的本地文件或目录，并复制到工作区 imports/ 下。源路径只读；禁止删除源文件、覆盖目标、访问链接或凭据。复制前必须由用户逐次批准。", {
+    "source": {"type": "string", "description": "工作区外的绝对文件或目录路径"},
+    "destination": {"type": "string", "description": "imports/ 下的相对目标路径，例如 imports/2026晋升赛/portraits"},
+}, ["source", "destination"])
 
 
 class ToolError(Exception):
@@ -152,6 +158,50 @@ def read_local_file(path, start_line=1, line_count=40, *, root=PROJECT_ROOT, sec
     return {"path": clean_output(relative, secret, 420), "start_line": start_line, "total_lines": len(lines),
             "truncated": len(selected) > MAX_TEXT or start_line - 1 + line_count < len(lines),
             "content": clean_output(selected, secret)}
+
+
+def copy_external_readonly(source, destination, *, approve=None, root=PROJECT_ROOT, secret=""):
+    """Copy external regular files into imports without mutating the source or overwriting targets."""
+    if not isinstance(source, str) or not Path(source).is_absolute() or len(source) > 2048:
+        raise ToolError("源路径必须是工作区外的绝对路径。")
+    if not isinstance(destination, str) or not destination.startswith("imports/"):
+        raise ToolError("目标路径必须位于 imports/ 目录内。")
+    try:
+        src = Path(source).resolve(strict=True)
+        if src == root.resolve() or root.resolve() in src.parents:
+            raise ToolError("源路径已经在工作区内，请使用工作区内的文件工具。")
+        if src.is_symlink() or getattr(src.lstat(), "st_file_attributes", 0) & 0x400:
+            raise ToolError("不允许复制符号链接或联接点。")
+        parts = destination.replace("\\", "/").split("/")
+        if any(not part or part in {".", ".."} or _denied_name(part) or part != part.strip()
+               or any(char in part for char in '<>|?*"\n\t') for part in parts):
+            raise ToolError("目标路径包含不受支持的组件。")
+        dst = (root / Path(*parts)).resolve()
+        imports_root = (root / "imports").resolve()
+        if imports_root not in [dst, *dst.parents]:
+            raise ToolError("目标路径必须位于 imports/ 目录内。")
+        relative = "/".join(parts)
+        files = [src] if src.is_file() else [p for p in src.rglob("*") if p.is_file()]
+        if len(files) > COPY_MAX_FILES:
+            raise ToolError("文件数量超过上限，未复制。")
+        for item in files:
+            if item.is_symlink() or _denied_name(item.name) or contains_secret(str(item), secret):
+                raise ToolError("源目录包含链接、隐藏文件或疑似凭据，未复制。")
+        effect = f"只读复制 {len(files)} 个文件到 {dst}，不删除源文件且不覆盖目标"
+        if approve is None or approve(Approval("copy_external_readonly", str(dst), effect)) is not True:
+            return {"status": "denied", "message": "未获得本次确认；没有复制文件。"}
+        if dst.exists():
+            raise ToolError("目标已经存在，不会覆盖。")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_file():
+            shutil.copy2(src, dst)
+        else:
+            shutil.copytree(src, dst, copy_function=shutil.copy2)
+        return {"status": "copied", "source": str(src), "destination": relative, "files": len(files)}
+    except ToolError:
+        raise
+    except (OSError, shutil.Error):
+        raise ToolError("复制失败，源文件未被删除。") from None
 
 
 def _versions(action, secret):

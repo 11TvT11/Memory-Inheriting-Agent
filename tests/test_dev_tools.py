@@ -72,6 +72,21 @@ class EditCodeTests(WorkspaceCase):
             dev.edit_code(self.relative, "VALUE = 1", "VALUE = 2", approve=self.approve, root=self.root)
         self.approve.assert_not_called()
 
+    def test_workspace_policy_edits_text_files_outside_the_project_scope(self):
+        target = self.root / "notes.md"
+        result = dev.edit_code("notes.md", new_text="# 会议记录\n", approve=self.approve, root=self.root, policy="workspace")
+        self.assertEqual(result, {"status": "created", "path": "notes.md", "action": "edit_code"})
+        self.assertEqual(target.read_bytes(), b"# \xe4\xbc\x9a\xe8\xae\xae\xe8\xae\xb0\xe5\xbd\x95\n")
+        request = self.approve.call_args.args[0]
+        self.assertEqual(Path(request.path), target)
+        # The default policy still refuses files that are not development sources.
+        with self.assertRaisesRegex(ToolError, "仅允许修改"):
+            dev.edit_code("notes.md", "会议", "记录", approve=self.approve, root=self.root)
+        # Workspace edits stay limited to text files and hidden/credential paths.
+        for path in ("photo.png", ".env", "memory/notes.md", "../outside.md"):
+            with self.subTest(path=path), self.assertRaises(ToolError):
+                dev.edit_code(path, new_text="x", approve=self.approve, root=self.root, policy="workspace")
+
     def test_stale_edit_is_rejected_and_creation_never_overwrites(self):
         self.target.write_bytes(b"VALUE = 1\n")
 

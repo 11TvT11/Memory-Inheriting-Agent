@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
+from pathlib import Path
 from typing import Callable, Optional
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -15,7 +16,7 @@ if __package__:
     from .local_skills import LIST_SKILLS_TOOL, READ_SKILL_TOOL, list_local_skills, read_local_skill
     from .paper_cut import PAPER_CUT_TOOL, run_paper_cut
     from .memory import INPUT_BUDGET, RECENT_TURNS, SECRET, MemoryError, estimate_tokens, format_goal
-    from .safe_tools import CLI_TOOL, FILE_TOOL, ToolError, read_local_file, run_cli
+    from .safe_tools import CLI_TOOL, COPY_EXTERNAL_TOOL, FILE_TOOL, PROJECT_ROOT, ToolError, copy_external_readonly, read_local_file, run_cli
     from .schedule import SCHEDULE_TOOL, read_schedule
     from .schedule_answer import supplemental_schedule_answer
     from .table_tools import TABLE_TOOL, TableError, extract_web_table
@@ -27,7 +28,7 @@ else:
     from local_skills import LIST_SKILLS_TOOL, READ_SKILL_TOOL, list_local_skills, read_local_skill
     from paper_cut import PAPER_CUT_TOOL, run_paper_cut
     from memory import INPUT_BUDGET, RECENT_TURNS, SECRET, MemoryError, estimate_tokens, format_goal
-    from safe_tools import CLI_TOOL, FILE_TOOL, ToolError, read_local_file, run_cli
+    from safe_tools import CLI_TOOL, COPY_EXTERNAL_TOOL, FILE_TOOL, PROJECT_ROOT, ToolError, copy_external_readonly, read_local_file, run_cli
     from schedule import SCHEDULE_TOOL, read_schedule
     from schedule_answer import supplemental_schedule_answer
     from table_tools import TABLE_TOOL, TableError, extract_web_table
@@ -55,7 +56,7 @@ SYSTEM_PROMPT = (
     "表格：实际需要结构化提取或导出时才用 extract_web_table。允许使用已核对的真实网页链接；"
     "本地 HTML 必须是用户本轮指定的整个路径，原样传 html_file，不要补网址。只在实际导出成功时给 CSV 路径，"
     "预览和全表区分，不臆造排序或结果。\n\n"
-    "开发：先用 read_local_file 或只读 run_cli 了解工作区。实际写代码用 edit_code，验证用固定 run_project_tests。"
+    "开发：先用 read_local_file 或只读 run_cli 了解工作区。工作区外的用户素材只能用 copy_external_readonly 读取并复制到 imports/，源文件只读、目标不覆盖且每次复制须审批。实际写代码用 edit_code，验证用固定 run_project_tests。"
     "每次写入、测试须由用户通过网页或终端审批，不能代点、绕过或从聊天文字推断批准；被拒绝时不反复申请。"
     "以工具结果说明改动、验证和未完成项，未执行就不声称完成。\n\n"
     "视频制作：用 list_local_skills 发现本地技能，按需用 read_local_skill 阅读说明。paper-cut 只支持赛事六轴剪纸雷达；缺真实全赛数据、排名、授权照片、队徽等就问，不得造假。"
@@ -66,7 +67,7 @@ SYSTEM_PROMPT = (
 )
 MAX_TOOL_ROUNDS = 6
 MAX_TOOL_CALLS = 6
-BASE_TOOLS = [WEB_SEARCH_TOOL, FETCH_TOOL, HAOJIAO_SCHEDULE_TOOL, SCHEDULE_TOOL, TABLE_TOOL, FILE_TOOL, CLI_TOOL, EDIT_TOOL, TEST_TOOL,
+BASE_TOOLS = [WEB_SEARCH_TOOL, FETCH_TOOL, HAOJIAO_SCHEDULE_TOOL, SCHEDULE_TOOL, TABLE_TOOL, FILE_TOOL, CLI_TOOL, COPY_EXTERNAL_TOOL, EDIT_TOOL, TEST_TOOL,
               LIST_SKILLS_TOOL, READ_SKILL_TOOL, PAPER_CUT_TOOL]
 SHANGHAI = timezone(timedelta(hours=8))
 GOAL_TOOL = {
@@ -128,9 +129,10 @@ class WorkingContext:
         return [question, *current[self.covered:]]
 
 
-def _system_prompt():
+def _system_prompt(workspace=None):
     now = datetime.now(SHANGHAI)
-    return f"{SYSTEM_PROMPT}\n\n当前北京时间（UTC+8）：{now:%Y-%m-%d %H:%M}。"
+    hint = f"\n\n当前工作区：{workspace}。文件工具以它为根路径。" if workspace else ""
+    return f"{SYSTEM_PROMPT}\n\n当前北京时间（UTC+8）：{now:%Y-%m-%d %H:%M}。{hint}"
 
 
 class ChatError(Exception):
@@ -200,11 +202,30 @@ def _read_completion(response, emit):
 
 
 class ChatAgent:
-    def __init__(self, api_key: str, model: str = DEFAULT_MODEL, session=None):
+    def __init__(self, api_key: str, model: str = DEFAULT_MODEL, session=None, workspace=None):
         self._api_key = api_key
         self._model = model
         self._session = session
+        self.workspace = self._resolve_workspace(workspace, session)
         self.reset()
+
+    @classmethod
+    def _resolve_workspace(cls, workspace, session):
+        """Use an explicit workspace, else the session's saved one, else the project."""
+        for value in (workspace, cls._session_workspace(session) if session is not None else None):
+            if not isinstance(value, str) or not value.strip():
+                continue
+            path = Path(value).expanduser()
+            if path.is_absolute():
+                return path.resolve()
+        return PROJECT_ROOT
+
+    @staticmethod
+    def _session_workspace(session):
+        try:
+            return session.info().get("workspace")
+        except (MemoryError, OSError, AttributeError):
+            return None
 
     def reset(self) -> None:
         self._messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -214,7 +235,7 @@ class ChatAgent:
         on_notice: Optional[Callable[[str], None]] = None, on_approve=None,
     ) -> str:
         """Return the complete final answer, optionally emitting text as it arrives."""
-        prompt = _system_prompt()
+        prompt = _system_prompt(self.workspace)
         current = [{"role": "user", "content": text}]
         working = WorkingContext()
         compression_notified = False
@@ -441,6 +462,11 @@ class ChatAgent:
             raise MemoryError("情景摘要无效或包含疑似密钥，未替换对话原文。")
         return answer
 
+    @property
+    def _edit_policy(self):
+        """Inside this project only the development sandbox is writable; elsewhere the workspace is."""
+        return "project" if self.workspace == PROJECT_ROOT else "workspace"
+
     def _run_tool(self, call, results, user_text, on_approve=None):
         function = call.get("function")
         if call.get("type") != "function" or not isinstance(function, dict):
@@ -467,14 +493,21 @@ class ChatAgent:
         if name == "run_paper_cut":
             return self._run_new_tool(run_paper_cut, args, {"action"}, {"brief", "job_id"}, approve=on_approve, secret=self._api_key)
         if name == "edit_code":
-            return self._run_new_tool(edit_code, args, {"path", "new_text"}, {"old_text"}, approve=on_approve, secret=self._api_key)
+            return self._run_new_tool(edit_code, args, {"path", "new_text"}, {"old_text"}, approve=on_approve,
+                                      secret=self._api_key, root=self.workspace, policy=self._edit_policy)
         if name == "run_project_tests":
-            return self._run_new_tool(run_project_tests, args, set(), set(), approve=on_approve, secret=self._api_key)
+            return self._run_new_tool(run_project_tests, args, set(), set(), approve=on_approve,
+                                      secret=self._api_key, root=self.workspace)
         if name == "read_local_file":
-            return self._run_new_tool(read_local_file, args, {"path"}, {"start_line", "line_count"}, secret=self._api_key)
+            return self._run_new_tool(read_local_file, args, {"path"}, {"start_line", "line_count"},
+                                      secret=self._api_key, root=self.workspace)
         if name == "run_cli":
             # Approval comes only from the local UI callback, never tool arguments.
-            return self._run_new_tool(run_cli, args, {"action"}, {"path"}, approve=on_approve, secret=self._api_key)
+            return self._run_new_tool(run_cli, args, {"action"}, {"path"}, approve=on_approve,
+                                      secret=self._api_key, root=self.workspace)
+        if name == "copy_external_readonly":
+            return self._run_new_tool(copy_external_readonly, args, {"source", "destination"}, set(),
+                                      approve=on_approve, secret=self._api_key, root=self.workspace)
         if name != TABLE_TOOL["function"]["name"]:
             return {"error": "工具不存在。"}
         if not args.keys() <= {"url", "section", "preview_rows", "html_file"}:

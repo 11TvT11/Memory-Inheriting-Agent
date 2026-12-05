@@ -373,6 +373,26 @@ button:disabled { cursor: not-allowed; }
 .approval-marker { display: grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: .55rem; color: #664c27; background: #fff0d8; font-weight: 750; }
 .approval-dialog h2 { margin: .72rem 0 .35rem; font-size: 1.15rem; }
 .approval-dialog #approval-explanation { margin: 0; color: var(--muted); font-size: .88rem; line-height: 1.6; }
+
+.session-dialog { width: min(100% - 2rem, 34rem); }
+.session-dialog .dialog-explanation { margin: 0 0 .9rem; }
+.field { display: grid; gap: .35rem; margin-top: .8rem; }
+.field label { display: flex; align-items: baseline; gap: .4rem; font-size: .84rem; font-weight: 650; color: var(--ink); }
+.field-optional { color: var(--muted); font-size: .76rem; font-weight: 500; }
+.field input {
+  width: 100%;
+  min-height: 2.6rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-size: .88rem;
+}
+.field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.field-hint { margin: 0; color: var(--muted); font-size: .76rem; line-height: 1.5; overflow-wrap: anywhere; }
+.session-dialog .inline-error { margin: .8rem 0 0; }
 .approval-details { margin: .9rem 0; padding: .7rem .8rem; border-radius: .65rem; background: var(--rail); font-size: .87rem; line-height: 1.55; }
 .approval-details div { display: grid; grid-template-columns: 2.45rem minmax(0, 1fr); gap: .3rem; }
 .approval-details div + div { margin-top: .42rem; }

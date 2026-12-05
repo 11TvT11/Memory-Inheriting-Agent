@@ -9,14 +9,16 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Lock
 from time import monotonic
 
 if __package__:
-    from .safe_tools import Approval, PROJECT_ROOT, ToolError, _safe_path, clean_output, contains_secret, terminal_text
+    from .safe_tools import (Approval, PROJECT_ROOT, TEXT_EXTENSIONS, ToolError, _safe_path, clean_output,
+                             contains_secret, terminal_text)
 else:
-    from safe_tools import Approval, PROJECT_ROOT, ToolError, _safe_path, clean_output, contains_secret, terminal_text
+    from safe_tools import (Approval, PROJECT_ROOT, TEXT_EXTENSIONS, ToolError, _safe_path, clean_output,
+                            contains_secret, terminal_text)
 
 _MAX_SOURCE_BYTES = 64 * 1024
 _MAX_SOURCE_LINES = 2000
@@ -83,15 +85,23 @@ def _display_path(path, secret):
     return text
 
 
-def _edit_target(root, path, create, secret):
+def _edit_target(root, path, create, secret, policy="project"):
     if not isinstance(path, str) or not 1 <= len(path) <= 420:
         raise ToolError("路径格式无效。")
     *dirs, name = path.replace("\\", "/").casefold().split("/")
-    in_scope = (dirs == ["chat_agent"] and name.startswith("feature_")) or (
-        dirs == ["chat_agent", "table_tools"]
-    ) or (dirs == ["tests"] and name.startswith("test_"))
-    if not in_scope or not _MODULE.fullmatch(name) or name in _PROTECTED:
-        raise ToolError("仅允许修改开发源码和测试的指定范围；不能修改应用的受保护文件。")
+    if policy == "workspace":
+        # Outside the app's own source tree the whole session workspace is editable,
+        # still limited to text files and blocked from hidden/credential paths.
+        if not dirs and not name:
+            raise ToolError("请指定工作区内的文件路径。")
+        if PurePosixPath(name).suffix not in TEXT_EXTENSIONS:
+            raise ToolError("工作区内只允许编辑文本文件。")
+    else:
+        in_scope = (dirs == ["chat_agent"] and name.startswith("feature_")) or (
+            dirs == ["chat_agent", "table_tools"]
+        ) or (dirs == ["tests"] and name.startswith("test_"))
+        if not in_scope or not _MODULE.fullmatch(name) or name in _PROTECTED:
+            raise ToolError("仅允许修改开发源码和测试的指定范围；不能修改应用的受保护文件。")
     target, relative = _safe_path(root, path, new=create)
     _display_path(target, secret)
     return target, relative
@@ -170,14 +180,16 @@ def _diff(relative, original, updated, create, secret):
     return effect
 
 
-def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root=PROJECT_ROOT):
+def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root=PROJECT_ROOT, policy="project"):
     """Create a new file or replace exactly one substring after a per-call diff approval."""
     denied = {"status": "denied", "message": "未获得本次用户确认；没有执行写入。"}
     if not callable(approve):
         return denied
+    if policy not in ("project", "workspace"):
+        raise ToolError("编辑范围无效。")
     create = old_text is None
     try:
-        target, relative = _edit_target(root, path, create, secret)
+        target, relative = _edit_target(root, path, create, secret, policy)
         parent = _identity(target.parent.stat())
         _source_bytes(new_text, secret)
         if create:
@@ -203,7 +215,7 @@ def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root
         return denied
 
     def recheck():
-        checked, _ = _edit_target(root, path, create, secret)
+        checked, _ = _edit_target(root, path, create, secret, policy)
         if checked != target or _identity(checked.parent.stat()) != parent:
             raise ToolError("审批后目标路径发生变化，未执行写入。")
         if not create:

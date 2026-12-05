@@ -49,6 +49,7 @@
         </div>
         <span id="model-badge" class="model-badge" hidden></span>
         <div id="session-actions" class="session-actions" role="group" aria-label="当前会话操作" hidden>
+          <button id="edit-session" class="session-action" type="button" title="更改会话名称或工作区">会话设置</button>
           <button id="branch-session" class="session-action" type="button" title="复制已完成的对话和记忆，并切换到独立分支" disabled>新建分支</button>
           <button id="delete-session" class="session-action session-action--danger" type="button" aria-haspopup="dialog" disabled>删除会话</button>
         </div>
@@ -135,6 +136,48 @@
         <button class="primary-button danger-button" id="confirm-delete" type="button">确认删除</button>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="new-session-dialog" class="approval-dialog session-dialog" aria-labelledby="new-session-title">
+    <form id="new-session-form" class="approval-content" novalidate>
+      <h2 id="new-session-title">新建会话</h2>
+      <p class="dialog-explanation">会话保存在本机。工作区决定 Agent 读写文件的根目录。</p>
+      <div class="field">
+        <label for="new-session-name">会话名称<span class="field-optional">可选</span></label>
+        <input id="new-session-name" name="name" type="text" maxlength="120" autocomplete="off" placeholder="例如：赛程整理与导出">
+      </div>
+      <div class="field">
+        <label for="new-session-workspace">工作区</label>
+        <input id="new-session-workspace" name="workspace" type="text" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="例如：C:\Users\你\Documents\项目">
+        <p class="field-hint" id="new-session-hint">绝对路径；留空则使用当前项目目录。</p>
+      </div>
+      <p class="inline-error" id="new-session-error" role="alert" hidden></p>
+      <div class="approval-actions">
+        <button class="secondary-button" id="cancel-new-session" type="button" autofocus>取消</button>
+        <button class="primary-button" id="confirm-new-session" type="submit">创建会话</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" class="approval-dialog session-dialog" aria-labelledby="settings-title">
+    <form id="settings-form" class="approval-content" novalidate>
+      <h2 id="settings-title">会话设置</h2>
+      <p class="dialog-explanation">改名只影响显示；切换工作区会改变之后文件工具的范围，已有记录不变。</p>
+      <div class="field">
+        <label for="settings-name">会话名称</label>
+        <input id="settings-name" name="name" type="text" maxlength="120" autocomplete="off" placeholder="未命名会话">
+      </div>
+      <div class="field">
+        <label for="settings-workspace">工作区</label>
+        <input id="settings-workspace" name="workspace" type="text" maxlength="2048" autocomplete="off" spellcheck="false">
+        <p class="field-hint">必须是已存在的绝对路径。</p>
+      </div>
+      <p class="inline-error" id="settings-error" role="alert" hidden></p>
+      <div class="approval-actions">
+        <button class="secondary-button" id="cancel-settings" type="button" autofocus>取消</button>
+        <button class="primary-button" id="save-settings" type="submit">保存</button>
+      </div>
+    </form>
   </dialog>
 
   <template id="message-template">
