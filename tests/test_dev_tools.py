@@ -72,6 +72,14 @@ class EditCodeTests(WorkspaceCase):
             dev.edit_code(self.relative, "VALUE = 1", "VALUE = 2", approve=self.approve, root=self.root)
         self.approve.assert_not_called()
 
+    def test_workspace_policy_creates_nested_json_configs(self):
+        (self.root / "2-1/2026/晋升赛").mkdir(parents=True)
+        result = dev.edit_code("2-1/2026/晋升赛/brief.json", new_text='{"version": 1}\n',
+                               approve=self.approve, root=self.root, policy="workspace")
+        self.assertEqual(result["status"], "created")
+        self.assertTrue((self.root / "2-1/2026/晋升赛/brief.json").is_file())
+        self.assertIn("brief.json", dev.EDIT_TOOL["function"]["description"])
+
     def test_workspace_policy_edits_text_files_outside_the_project_scope(self):
         target = self.root / "notes.md"
         result = dev.edit_code("notes.md", new_text="# 会议记录\n", approve=self.approve, root=self.root, policy="workspace")

@@ -38,9 +38,10 @@ _PROTECTED = frozenset({
 EDIT_TOOL = {"type": "function", "function": {
     "name": "edit_code",
     "description": (
-        "新建或精确修改指定范围内的项目 Python 源码或测试；每次向用户显示完整差异并单独确认。"
-        "可编辑 chat_agent/feature_*.py、部分 chat_agent/table_tools/*.py 和 tests/test_*.py；"
-        "不能修改工具策略、程序入口、配置、凭据或网页界面。编辑不会运行代码。"
+        "新建或精确修改文本文件；每次向用户显示完整差异并单独确认，不会运行代码。"
+        "会话工作区是项目目录时，只能改 chat_agent/feature_*.py、部分 chat_agent/table_tools/*.py 和 tests/test_*.py；"
+        "工作区是其他目录时，可在工作区内创建或修改任意文本文件（.json、.md、.txt、.py、.csv、.tsv 等，禁止隐藏/凭据/二进制路径），"
+        "包括 brief.json 这类配置，不需要用户先手动建空文件。"
     ),
     "parameters": {
         "type": "object",
