@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import stat
 import struct
 import sys
@@ -133,16 +134,80 @@ class PaperCutTests(unittest.TestCase):
         approval.assert_not_called()
         self.assertFalse((self.root / "outputs").exists())
 
+    def test_status_uses_shipped_templates_when_the_workspace_has_no_skills_folder(self):
+        workspace = Path.cwd() / f"tmpws_{os.urandom(4).hex()}"
+        workspace.mkdir()
+        self.addCleanup(shutil.rmtree, workspace)
+        (workspace / "队伍").mkdir()
+        with patch.object(pc, "_run") as process:
+            report = pc.run_paper_cut("status", root=workspace)
+        self.assertEqual(report["status"], "ready", report)
+        process.assert_not_called()
+        self.assertFalse((workspace / "outputs").exists())
+
     def test_tool_schema_and_invalid_arguments(self):
         spec = pc.PAPER_CUT_TOOL["function"]
         self.assertEqual(spec["name"], "run_paper_cut")
-        self.assertEqual(set(spec["parameters"]["properties"]), {"action", "brief", "job_id"})
+        self.assertEqual(set(spec["parameters"]["properties"]), {"action", "brief", "job_id", "output", "assets"})
         for action, kwargs in (("shell", {}), ("demo", {"brief": self.brief}),
-                               ("build", {"brief": "examples/brief.json"}),
+                               ("demo", {"output": "out"}),
+                               ("build", {"brief": "examples/other.json"}),
+                               ("build", {"brief": "../brief.json"}),
+                               ("build", {"brief": "brief.json"}),
                                ("render", {"job_id": "A" * 32}), ("render", {"job_id": "../project"}),
+                               ("render", {"job_id": "A" * 32, "output": "C:/out"}),
+                               ("render", {"job_id": "A" * 32, "output": "../out"}),
                                ("preflight", {"brief": r"imports\event\brief.json"})):
             with self.subTest(action=action, kwargs=kwargs), self.assertRaises(ToolError):
                 self.call(action, **kwargs)
+        missing = self.call("build", brief="examples/brief.json")
+        self.assertEqual(missing["status"], "blocked")
+
+    def test_assets_can_be_resolved_from_a_separate_workspace_folder(self):
+        materials = self.root / "队伍/2026/晋升赛"
+        (materials / "portraits/DRG").mkdir(parents=True)
+        (materials / "portraits/DRG/one.png").write_bytes(png(48, 48))
+        (materials / "logos").mkdir()
+        (materials / "logos/DRG.png").write_bytes(png(48, 48))
+        work = self.root / "work"
+        work.mkdir()
+        data = {"version": 1, "axes": [{}] * 6,
+                "teams": [{"id": "DRG", "logo": "logos/DRG.png"}],
+                "selectedTeams": ["DRG"], "audio": None,
+                "players": [{"team": "DRG", "compRank": i + 1, "vals": [4 - i] * 6,
+                             "portrait": "portraits/DRG/one.png"} for i in range(4)]}
+        write_json(work / "brief.json", data)
+        with patch.object(pc, "_run", side_effect=self.fake_runner):
+            result = self.call("preflight", brief="work/brief.json", assets="队伍/2026/晋升赛",
+                               approve=Mock(return_value=True))
+        self.assertEqual(result["status"], "preflight_ok", result)
+        with self.assertRaises(ToolError):
+            self.call("preflight", brief="work/brief.json", assets="missing-dir", approve=Mock())
+
+    def test_brief_can_live_in_any_workspace_folder_not_only_imports(self):
+        directory = self.root / "2-1/2026/晋升赛"
+        self.make_brief(directory)
+        with patch.object(pc, "_run", side_effect=self.fake_runner):
+            result = self.call("preflight", brief="2-1/2026/晋升赛/brief.json", approve=Mock(return_value=True))
+        self.assertEqual(result["status"], "preflight_ok", result)
+        self.assertEqual(result["brief"], "2-1/2026/晋升赛/brief.json")
+
+    def test_render_can_deliver_the_verified_video_into_a_chosen_folder(self):
+        built, _, _ = self.create_job()
+        job_id = built["job_id"]
+        with patch.object(pc, "_run", side_effect=self.fake_runner):
+            rendered = self.call("render", job_id=job_id, output="2-1/2026/晋升赛/test",
+                                 approve=Mock(return_value=True))
+        self.assertEqual(rendered["status"], "rendered", rendered)
+        self.assertEqual(rendered["delivered"], "2-1/2026/晋升赛/test/paper-cut.mp4")
+        video = self.root / rendered["delivered"]
+        self.assertEqual(video.read_bytes(), b"candidate video")
+        with patch.object(pc, "_run", side_effect=self.fake_runner):
+            again = self.call("render", job_id=job_id, output="2-1/2026/晋升赛/test",
+                              approve=Mock(return_value=True))
+        self.assertEqual(again["status"], "blocked")
+        self.assertIn("未覆盖", again["message"])
+        self.assertEqual(video.read_bytes(), b"candidate video")
 
     def test_invalid_import_paths_and_links_block_before_approval(self):
         approval = Mock()

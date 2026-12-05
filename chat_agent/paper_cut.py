@@ -56,14 +56,16 @@ PYTHON_ENTRY = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); sys.argv.p
 NOTICE = "本地执行并非操作系统沙箱：获准的模板、运行时和浏览器代码以当前用户权限运行。"
 
 PAPER_CUT_TOOL = _tool("run_paper_cut", (
-    "本地立体剪纸雷达视频：status 只检查文件不运行代码；preflight/build 只接受 imports/.../brief.json 及同目录素材；"
-    "demo 仅生成明确标注的虚构项目。构建含两张封面与 Node 几何检查，不会导出视频。"
-    "用户查看工程/封面后，对自己的 job_id 单独批准 render；仅使用现有固定版本运行时，无自动安装。"
+    "本地立体剪纸雷达视频：status 只检查文件不运行代码；preflight/build 接受工作区内任意目录下的 brief.json 及同目录素材"
+    "（不再要求 imports/）；demo 仅生成明确标注的虚构项目。构建含两张封面与 Node 几何检查，不会导出视频。"
+    "用户查看工程/封面后，对自己的 job_id 单独批准 render，可用 output 指定成片复制到的目录；仅使用现有固定版本运行时，无自动安装。"
     "除 status 外均须用户确认，不是操作系统沙箱。"
 ), {
     "action": {"type": "string", "enum": list(ACTIONS)},
-    "brief": {"type": "string", "description": "真实制作清单相对路径 imports/.../brief.json，仅 preflight/build 使用。"},
+    "brief": {"type": "string", "description": "真实制作清单的工作区相对路径，例如 2-1/2026/晋升赛/brief.json；素材与它同目录。仅 preflight/build 使用。"},
     "job_id": {"type": "string", "description": "本工具已构建的 32 位小写十六进制任务 ID，仅 status/render 使用。"},
+    "output": {"type": "string", "description": "可选，仅 render：把成片复制到该工作区相对目录（会创建目录，不覆盖同名文件）。"},
+    "assets": {"type": "string", "description": "可选：素材基准目录（工作区相对）；brief 里的图片/音频路径相对它解析，省略时相对 brief 所在目录。"},
 }, ["action"])
 
 
@@ -195,7 +197,7 @@ def _validate_asset(brief_dir, name, suffixes, secret):
         return path, limit, _state(info)
 
 
-def _brief_inputs(path, secret):
+def _brief_inputs(path, secret, base=None):
     brief_data = _read(path, MAX_BRIEF)
     if contains_secret(brief_data.decode("utf-8-sig", errors="replace"), secret):
         raise ToolError("制作清单疑似包含凭据，未执行；只应包含赛事资料和本地素材路径。")
@@ -233,7 +235,7 @@ def _brief_inputs(path, secret):
     assets = {}
 
     def asset(name, formats):
-        entry = _validate_asset(path.parent, name, formats, secret)
+        entry = _validate_asset(base or path.parent, name, formats, secret)
         assets[name] = entry
 
     for team in teams:
@@ -257,18 +259,23 @@ def _brief_inputs(path, secret):
     return brief_data, assets, d["audio"] is not None, frames
 
 
-def _stage_brief(path, validated, target, secret):
+def _stage_brief(path, validated, target, secret, base=None):
     data, assets, _, _ = validated
     target.mkdir()
     with (target / "brief.json").open("xb") as stream:
         stream.write(data)
     for name, (source, limit, state) in assets.items():
-        if _checked_path(path.parent, name, secret) != source:
+        if _checked_path(base or path.parent, name, secret) != source:
             raise ToolError("审核后素材路径发生变化。")
         destination = target / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         _transfer(source, limit, destination, expected=state)
     return target / "brief.json"
+
+
+def _skill_root(root):
+    """Templates ship with the app; a workspace may not contain skills/paper-cut."""
+    return root if (root / SKILL / "template").is_dir() else PROJECT_ROOT
 
 
 def _template(root, secret, demo=False):
@@ -670,22 +677,50 @@ def _missing(action, resources, *, audio=False):
     return [key for key in keys if not resources[key]]
 
 
-def run_paper_cut(action, *, brief=None, job_id=None, approve=None, secret="", root=PROJECT_ROOT):
+def _delivery_dir(root, value, secret):
+    """Validate (not create) a workspace-relative directory for a delivered video."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 420 or "\\" in value:
+        raise ToolError("输出目录必须是工作区相对路径，使用 / 分隔。")
+    parts = value.strip("/").split("/")
+    if any(part in {"", ".", ".."} or part != part.strip() for part in parts):
+        raise ToolError("输出目录包含不受支持的路径片段。")
+    target = root.joinpath(*parts)
+    try:
+        target = target.resolve()
+    except OSError:
+        raise ToolError("输出目录无法解析。") from None
+    if target != root and root not in target.parents:
+        raise ToolError("输出目录必须位于工作区内。")
+    if target.exists() and not target.is_dir():
+        raise ToolError("输出目标已存在且不是目录。")
+    return target
+
+
+def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, approve=None,
+                  secret="", root=PROJECT_ROOT):
     """Expose one allowlisted paper-cut stage; don't accept any arbitrary commands or paths."""
     if not isinstance(action, str) or action not in ACTIONS:
         raise ToolError("此操作不在 paper-cut 白名单内。")
     if action in {"preflight", "build"}:
         if job_id is not None or not isinstance(brief, str) or len(brief) > 420 or "\\" in brief:
-            raise ToolError("此操作只接受 imports/.../brief.json 相对路径。")
+            raise ToolError("此操作只接受 工作区相对路径/.../brief.json。")
         parts = brief.split("/")
-        if len(parts) < 3 or parts[0] != "imports" or parts[-1] != "brief.json":
-            raise ToolError("真实输入须为 imports/.../brief.json；不会以演示素材替代。")
+        if len(parts) < 2 or parts[-1] != "brief.json" or any(part in {"", ".", ".."} for part in parts):
+            raise ToolError("真实输入须为工作区内 .../brief.json，素材放在同一目录；不会以演示素材替代。")
     elif brief is not None:
         raise ToolError("此操作不接受 brief。")
+    if output is not None and action != "render":
+        raise ToolError("只有 render 接受输出目录。")
+    if assets is not None and action not in {"preflight", "build"}:
+        raise ToolError("只有 preflight/build 接受素材目录。")
     if action == "render" or job_id is not None:
         if action not in {"status", "render"} or not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
             raise ToolError("只接受本工具返回的 32 位小写十六进制 job_id。")
     root = Path(root).resolve(strict=True)
+    skill_root = _skill_root(root)
+    asset_base = _checked_path(root, assets, secret) if assets else None
+    if asset_base is not None:
+        _directory(asset_base)
     record = None
     try:
         if job_id is not None:
@@ -696,11 +731,19 @@ def run_paper_cut(action, *, brief=None, job_id=None, approve=None, secret="", r
             if probe:
                 existing = _present(action, "rendered", record, probe)
                 existing["message"] = "该任务已有已验证成片，本次未重新运行或覆盖。"
+                if output:
+                    delivery = _delivery_dir(root, output, secret)
+                    if os.path.lexists(delivery / "paper-cut.mp4"):
+                        raise _Blocked("输出目录已有 paper-cut.mp4，未覆盖。")
+                    delivery.mkdir(parents=True, exist_ok=True)
+                    _directory(delivery)
+                    _transfer(project / "paper-cut.mp4", MAX_VIDEO, delivery / "paper-cut.mp4")
+                    existing["delivered"] = str((delivery / "paper-cut.mp4").relative_to(root)).replace("\\", "/")
                 return existing
         if action == "status":
             resources = _resources()
             try:
-                _template(root, secret, demo=True)
+                _template(skill_root, secret, demo=True)
                 template_ok = True
             except (OSError, ToolError):
                 template_ok = False
@@ -716,6 +759,9 @@ def run_paper_cut(action, *, brief=None, job_id=None, approve=None, secret="", r
                 raise _Blocked("缺少本地渲染依赖：" + ", ".join(missing) + "；未下载安装。")
             if not _approval(action, project, approve, secret):
                 return {"action": action, "status": "denied", "message": "未获得本次渲染确认；没有执行。"}
+            delivery = _delivery_dir(root, output, secret) if output else None
+            if delivery is not None and os.path.lexists(delivery / "paper-cut.mp4"):
+                raise _Blocked("输出目录已有 paper-cut.mp4，未渲染也未覆盖；请换目录。")
             checked = _job(root, job_id, secret)
             if checked != (base, project, record) or _resources() != resources:
                 raise _Blocked("审批后工程或运行时配置发生变化，未渲染。")
@@ -750,29 +796,36 @@ def run_paper_cut(action, *, brief=None, job_id=None, approve=None, secret="", r
                 report = {"job_id": job_id, "frames": record["frames"], "release": VERSION,
                           "size": size, "sha256": digest, **probe}
                 _write_json(marker, _signed_record(marker, report, secret, b"render"))
-            return _present(action, "rendered", record, probe)
+            result = _present(action, "rendered", record, probe)
+            if delivery is not None:
+                delivery.mkdir(parents=True, exist_ok=True)
+                _directory(delivery)
+                _transfer(project / "paper-cut.mp4", MAX_VIDEO, delivery / "paper-cut.mp4")
+                result["delivered"] = str((delivery / "paper-cut.mp4").relative_to(root)).replace("\\", "/")
+                result["message"] = f"成片已验证并复制到 {result['delivered']}；未覆盖任何已有文件。"
+            return result
         synthetic = action == "demo"
-        templates = _template(root, secret, demo=synthetic)
+        templates = _template(skill_root, secret, demo=synthetic)
         if synthetic:
             source = templates["examples/make_demo.py"][0]
             validated = None
         else:
             source = _checked_path(root, brief, secret)
-            validated = _brief_inputs(source, secret)
+            validated = _brief_inputs(source, secret, asset_base)
         missing = _missing(action, resources, audio=validated is not None and validated[2])
         if missing:
             raise _Blocked("缺少本地依赖：" + ", ".join(missing) + "；未下载安装。")
         if not _approval(action, source, approve, secret):
             return {"action": action, "status": "denied", "message": "未获得本次用户确认；没有执行。"}
-        if (_template(root, secret, demo=synthetic) != templates or _resources() != resources
+        if (_template(skill_root, secret, demo=synthetic) != templates or _resources() != resources
                 or (validated is not None and (_checked_path(root, brief, secret) != source
-                                               or _brief_inputs(source, secret) != validated))):
+                                               or _brief_inputs(source, secret, asset_base) != validated))):
             raise _Blocked("审批后输入、模板或运行时配置发生变化，未执行。")
         if action == "preflight":
             with tempfile.TemporaryDirectory(prefix="paper-cut-preflight-", dir=root) as work:
                 scratch = Path(work)
                 script = _stage_template(templates, scratch / "skill")
-                staged = _stage_brief(source, validated, scratch / "input", secret)
+                staged = _stage_brief(source, validated, scratch / "input", secret, asset_base)
                 data = _run("preflight", _python(resources, script, [staged, scratch / "project", "--preflight"]),
                             scratch, _env(resources, scratch), scratch, secret)
                 summary = re.fullmatch(rb"Preflight OK: (\d+) rendered players, (\d+) shots, (\d+) frames; no output written\.\s*", data)
@@ -796,7 +849,7 @@ def run_paper_cut(action, *, brief=None, job_id=None, approve=None, secret="", r
                 if validated[2]:
                     raise _Blocked("合成样例意外包含音轨，未继续构建。")
             else:
-                staged = _stage_brief(source, validated, scratch / "input", secret)
+                staged = _stage_brief(source, validated, scratch / "input", secret, asset_base)
             gsap = scratch / "gsap.min.js"
             _transfer(resources["gsap"], 512 * 1024, gsap)
             _run("build", _python(resources, script, [staged, project, "--gsap", gsap]), scratch, env, scratch, secret)

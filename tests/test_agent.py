@@ -218,7 +218,7 @@ class ChatAgentTests(unittest.TestCase):
         approve = lambda _: False
         result = agent._run_tool(named_call("demo", "run_paper_cut", action="demo"), {}, "构建剪纸样例", approve)
         self.assertEqual(result, {"status": "denied"})
-        run_paper_cut.assert_called_once_with(action="demo", approve=approve, secret="test-key")
+        run_paper_cut.assert_called_once_with(action="demo", approve=approve, secret="test-key", root=agent.workspace)
         result = agent._run_tool(named_call("autoconfirm", "run_paper_cut", action="demo", approve=True), {}, "构建剪纸样例", approve)
         self.assertIn("error", result)
         run_paper_cut.assert_called_once()

@@ -623,7 +623,8 @@ class ChatAgent:
         if name == "read_local_skill":
             return self._run_new_tool(read_local_skill, args, {"name"}, {"doc", "start_line"}, secret=self._api_key)
         if name == "run_paper_cut":
-            return self._run_new_tool(run_paper_cut, args, {"action"}, {"brief", "job_id"}, approve=on_approve, secret=self._api_key)
+            return self._run_new_tool(run_paper_cut, args, {"action"}, {"brief", "job_id", "output", "assets"},
+                                      approve=on_approve, secret=self._api_key, root=self.workspace)
         if name == "edit_code":
             return self._run_new_tool(edit_code, args, {"path", "new_text"}, {"old_text"}, approve=on_approve,
                                       secret=self._api_key, root=self.workspace, policy=self._edit_policy)
