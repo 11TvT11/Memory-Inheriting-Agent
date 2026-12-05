@@ -47,6 +47,7 @@ FILE_TOOL = _tool("read_local_file", "查看用户需要的工作区 UTF-8 文�
 CLI_TOOL = _tool("run_cli", "执行固定的工作区 CLI 操作，不接收任意命令。只读：列目录、文件信息、Python/Git 版本；创建单层目录或空 .txt/.md 文件须终端用户逐次确认。不支持删除、覆盖、运行脚本或网络命令。", {
     "action": {"type": "string", "enum": list(CLI_ACTIONS)},
     "path": {"type": "string", "description": "目录、文件或新建目标的工作区相对路径；版本操作不传路径。"},
+    "filter": {"type": "string", "description": "可选；list_directory 时只返回名称包含该片段（不区分大小写）的条目。"},
 }, ["action"])
 COPY_EXTERNAL_TOOL = _tool("copy_external_readonly", "读取工作区外的本地文件或目录，并复制到工作区 imports/ 下。源路径只读；禁止删除源文件、覆盖目标、访问链接或凭据。复制前必须由用户逐次批准。", {
     "source": {"type": "string", "description": "工作区外的绝对文件或目录路径"},
@@ -234,9 +235,15 @@ def _versions(action, secret):
     return {"action": action, "output": clean_output(output, secret, 100)}
 
 
-def run_cli(action, path=None, *, approve=None, root=PROJECT_ROOT, secret=""):
+def run_cli(action, path=None, *, filter=None, approve=None, root=PROJECT_ROOT, secret=""):
     if not isinstance(action, str) or action not in CLI_ACTIONS:
         raise ToolError("此操作不在 CLI 白名单，已拦截。不会请求确认或运行命令。")
+    if filter is not None:
+        if action != "list_directory":
+            raise ToolError("只有列目录可以按名称筛选。")
+        if (not isinstance(filter, str) or not 1 <= len(filter) <= 60
+                or any(ord(char) < 32 for char in filter)):
+            raise ToolError("筛选片段须为不超过 60 字符的单行文本。")
     if action in {"python_version", "git_version"}:
         if path is not None:
             raise ToolError("版本查询不接受路径或额外参数。")
@@ -280,6 +287,8 @@ def run_cli(action, path=None, *, approve=None, root=PROJECT_ROOT, secret=""):
                 truncated = True
                 break
             if _denied_name(item.name) or contains_secret(item.name, secret):
+                continue
+            if filter is not None and filter.casefold() not in item.name.casefold():
                 continue
             info = item.lstat()
             if getattr(info, "st_file_attributes", 0) & 0x400 or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):

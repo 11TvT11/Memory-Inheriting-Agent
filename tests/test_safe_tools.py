@@ -53,6 +53,18 @@ class LocalToolTests(unittest.TestCase):
         self.assertEqual(result["entries"], ["资料.txt"])
         self.assertGreater(run_cli("file_info", "资料.txt", root=self.root)["size_bytes"], 0)
 
+    def test_directory_listing_can_be_filtered_by_name(self):
+        (self.root / "DRG.png").write_text("x", encoding="utf-8")
+        (self.root / "NOVA.png").write_text("x", encoding="utf-8")
+        self.assertEqual(run_cli("list_directory", root=self.root, filter="drg")["entries"], ["DRG.png"])
+        self.assertEqual(run_cli("list_directory", root=self.root, filter="不存在")["entries"], [])
+        with self.assertRaises(ToolError):
+            run_cli("file_info", "资料.txt", root=self.root, filter="资料")
+        with self.assertRaises(ToolError):
+            run_cli("list_directory", root=self.root, filter="a\nb")
+        with self.assertRaises(ToolError):
+            run_cli("list_directory", root=self.root, filter="")
+
     def test_disallowed_cli_actions_are_never_sent_for_approval_or_execution(self):
         approve = Mock(return_value=True)
         with patch("chat_agent.safe_tools.subprocess.run") as runner:

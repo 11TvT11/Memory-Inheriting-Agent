@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from chat_agent.agent import API_URL, BASE_TOOLS, DEFAULT_MODEL, SYSTEM_PROMPT, ChatAgent, ChatError
+from chat_agent.agent import (API_URL, BASE_TOOLS, DEFAULT_MODEL, SYSTEM_PROMPT, ChatAgent, ChatError,
+                              DsmlStreamFilter, parse_dsml_calls, strip_dsml)
 from chat_agent.memory import MemoryError as SessionError, MemoryStore
 from chat_agent.table_tools import TableError
 
@@ -40,6 +41,16 @@ def tool_call(call_id, url=None, **kwargs):
     if url is not None:
         kwargs["url"] = url
     return named_call(call_id, "extract_web_table", **kwargs)
+
+
+DSML_CALL = (
+    "<｜｜DSML｜｜ calls>\n"
+    "<｜｜DSML｜｜ invoke name=\"run_cli\">\n"
+    "<｜｜DSML｜｜ parameter name=\"action\" string=\"true\">list_directory</｜｜DSML｜｜ parameter>\n"
+    "<｜｜DSML｜｜ parameter name=\"path\" string=\"true\">技能</｜｜DSML｜｜ parameter>\n"
+    "</｜｜DSML｜｜ invoke>\n"
+    "</｜｜DSML｜｜ calls>"
+)
 
 
 class ChatAgentTests(unittest.TestCase):
@@ -271,6 +282,46 @@ class ChatAgentTests(unittest.TestCase):
                 store.create_session(title="两行\n标题")
             session = store.create_session()
             self.assertEqual(session.info()["workspace"], str(Path(__file__).resolve().parents[1]))
+
+    def test_dsml_markup_is_parsed_into_calls_and_never_shown(self):
+        calls, text = parse_dsml_calls("先看看目录。\n" + DSML_CALL)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["function"]["name"], "run_cli")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]),
+                         {"action": "list_directory", "path": "技能"})
+        self.assertEqual(text, "先看看目录。")
+        numeric = DSML_CALL.replace(
+            "</｜｜DSML｜｜ invoke>", "<｜｜DSML｜｜ parameter name=\"limit\">5</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>")
+        self.assertEqual(json.loads(parse_dsml_calls(numeric)[0][0]["function"]["arguments"])["limit"], 5)
+        self.assertEqual(strip_dsml("答案<｜｜DSML｜｜ calls>\n</｜｜DSML｜｜ calls>"), "答案")
+        self.assertNotIn("DSML", strip_dsml(DSML_CALL))
+
+    @patch("chat_agent.agent.run_cli", return_value={"entries": ["SKILL.md"]})
+    def test_text_form_tool_call_is_executed_and_the_markup_is_hidden(self, run_cli):
+        agent = ChatAgent("test-key")
+        chunks = []
+        with patch.object(agent, "_completion", side_effect=[
+            {"content": DSML_CALL, "tool_calls": []},
+            {"content": "目录已读取。", "tool_calls": []},
+        ]):
+            answer = agent.reply("看看技能目录", on_chunk=chunks.append)
+        self.assertEqual(answer, "目录已读取。")
+        self.assertNotIn("DSML", "".join(chunks))
+        run_cli.assert_called_once_with(action="list_directory", path="技能", approve=None,
+                                        secret="test-key", root=agent.workspace)
+
+    def test_stream_filter_withholds_split_markup_but_keeps_plain_angle_brackets(self):
+        stream = DsmlStreamFilter()
+        pieces = ["<", "｜｜DS", "ML｜｜ calls>\n", "<｜｜DSML｜｜ invoke name=\"run_cli\">\n",
+                  "</｜｜DSML｜｜ invoke>", "</｜｜DSML｜｜ calls>"]
+        self.assertEqual("".join(stream.feed(piece) for piece in pieces) + stream.flush(), "")
+        # A closing tag split into tiny pieces must still be recognised.
+        closing = "</｜｜DSML｜｜ calls>"
+        chunks = [DSML_CALL[:-len(closing)], *list(closing)]
+        self.assertEqual("".join(stream.feed(piece) for piece in chunks) + stream.flush(), "")
+        plain = DsmlStreamFilter()
+        self.assertEqual(plain.feed("3 < 4"), "3 ")
+        self.assertEqual(plain.flush(), "< 4")
 
 
 if __name__ == "__main__":
