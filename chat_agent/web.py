@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import stat
 from threading import Event, Lock
-from time import monotonic
+from time import monotonic, time
 
 from dotenv import load_dotenv
 
@@ -18,6 +18,9 @@ from .agent import DEFAULT_MODEL, ChatAgent, ChatError
 from .memory import TURN_FILE, MemoryError, MemoryStore
 from .safe_tools import PROJECT_ROOT
 from .schedule_answer import supplemental_schedule_answer
+from . import logsetup, tool_activity
+
+log = logging.getLogger("chat_agent.web")
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -29,7 +32,7 @@ MAX_MESSAGE = 20_000
 MAX_REQUEST = 128 * 1024
 MAX_TURNS = 100
 MAX_HISTORY_CHARS = 320_000
-APPROVAL_SECONDS = 90
+APPROVAL_SECONDS = 240
 
 
 class WorkspaceError(MemoryError):
@@ -54,10 +57,15 @@ def read_transcript(session):
             # Existing turns may have streamed the primary rows before the final
             # answer replaced them. Recover the combined view without rewriting history.
             assistant = supplemental_schedule_answer(messages) or assistant
-            remaining -= len(user) + len(assistant)
+            tools = tool_activity.collect(messages)
+            remaining -= len(user) + len(assistant) + sum(
+                len(item["verb"]) + len(item["target"]) + len(item["detail"]) for item in tools)
             if remaining < 0:
                 break
-            turns.append([{"role": "user", "content": user}, {"role": "assistant", "content": assistant}])
+            reply = {"role": "assistant", "content": assistant}
+            if tools:
+                reply["tools"] = tools
+            turns.append([{"role": "user", "content": user}, reply])
         return [entry for turn in reversed(turns) for entry in turn], len(turns) != len(paths)
     except (OSError, ValueError, IndexError, KeyError, TypeError):
         raise MemoryError("无法读取该会话的历史记录。") from None
@@ -74,14 +82,20 @@ class BrowserApprovals:
         entry = {"signal": signal, "approved": False, "answered": False, "expires": monotonic() + APPROVAL_SECONDS}
         with self.lock:
             self.pending[ticket] = entry
+        started = monotonic()
+        log.info("审批请求 [%s] %s → %s，等待用户在网页确认", request.action, request.path, ticket[:8])
         try:
             emit("approval", id=ticket, action=request.action, path=request.path, effect=request.effect)
             while True:
                 remaining = entry["expires"] - monotonic()
                 if remaining <= 0:
                     emit("approval_expired", id=ticket)
+                    log.warning("审批超时 [%s] %s，%.0f 秒内未决定，按拒绝处理",
+                                ticket[:8], request.action, monotonic() - started)
                     return False
                 if signal.wait(min(remaining, 5)):
+                    log.info("审批结果 [%s] %s：%s（等待 %.0f 秒）", ticket[:8], request.action,
+                             "已批准" if entry["approved"] else "已拒绝", monotonic() - started)
                     return entry["approved"]
                 emit("ping")
         finally:
@@ -92,6 +106,8 @@ class BrowserApprovals:
         with self.lock:
             entry = self.pending.get(ticket)
             if entry is None or entry["answered"] or entry["expires"] <= monotonic():
+                log.warning("审批提交 [%s] 被忽略：%s", ticket[:8],
+                            "已处理" if entry and entry["answered"] else "已过期或不存在")
                 return False
             entry.update(approved=approved, answered=True)
             entry["signal"].set()
@@ -347,9 +363,16 @@ class Handler(BaseHTTPRequestHandler):
 
         def emit(kind, **data):
             line = json.dumps({"type": kind, **data}, ensure_ascii=False) + "\n"
+            detail = data.get("verb") or data.get("action") or ""
+            if detail:
+                log.debug("→ %s %s", kind, detail)
+            else:
+                log.debug("→ %s", kind)
             self.wfile.write(line.encode("utf-8"))
             self.wfile.flush()
 
+        started = monotonic()
+        log.info("=== 会话 %s 收到消息（%d 字），开始处理", session_id, len(text))
         try:
             self._headers(200, "application/x-ndjson")
             agent = self.server.agent_factory(self.server.api_key, self.server.model, session=session)
@@ -357,15 +380,20 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 answer = agent.reply(text, on_chunk=lambda part: emit("chunk", text=part),
                                      on_notice=lambda note: emit("notice", text=note),
+                                     on_tool=lambda item: emit("tool", **item),
                                      on_approve=lambda request: self.server.approvals.ask(request, emit))
             except (ChatError, MemoryError) as exc:
+                log.warning("会话 %s 本轮失败：%s", session_id, exc)
                 emit("error", text=str(exc))
             else:
+                log.info("=== 会话 %s 完成，用时 %.1f 秒，回复 %d 字",
+                         session_id, monotonic() - started, len(answer))
                 emit("done", text=answer)
         except OSError:
-            pass  # Browser closed; pending approvals are removed and default to decline.
+            # Browser closed; pending approvals are removed and default to decline.
+            log.info("会话 %s 的连接已断开（用时 %.1f 秒），本轮中止", session_id, monotonic() - started)
         except Exception:
-            logging.error("Web chat failed unexpectedly")
+            log.exception("会话 %s 的网页请求异常终止（用时 %.1f 秒）", session_id, monotonic() - started)
             try:
                 emit("error", text="本地服务处理失败，请重试。")
             except OSError:
@@ -377,22 +405,27 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description="启动仅可本机访问的 Agent 聊天界面。")
     parser.add_argument("--port", type=int, default=PORT, help=f"本地端口（默认 {PORT}）")
+    parser.add_argument("--verbose", action="store_true", help="把流式事件和工具细节也打印到控制台")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口须为 1 到 65535。")
+    path = logsetup.setup(verbose=args.verbose)
     load_dotenv(Path(__file__).resolve().parents[1] / ".env", interpolate=False)
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     model = os.getenv("DEEPSEEK_MODEL", "").strip() or DEFAULT_MODEL
     try:
         server = WebServer(args.port, MemoryStore(), key, model)
     except OSError as exc:
+        log.error("无法启动本地服务（端口 %s）：%s", args.port, exc)
         parser.exit(1, f"无法启动本地服务（端口 {args.port}）：{exc}\n")
     with server:
         print(f"Agent 聊天界面：{server.origin}/（Ctrl+C 停止）", flush=True)
+        print(f"运行日志：{path}" if path else "运行日志：仅控制台（日志文件不可写）", flush=True)
+        log.info("服务已启动 %s，模型 %s，密钥%s", server.origin, model, "已配置" if key else "未配置")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
-            pass
+            log.info("收到 Ctrl+C，服务停止")
 
 
 if __name__ == "__main__":

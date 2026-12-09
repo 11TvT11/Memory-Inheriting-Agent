@@ -16,8 +16,26 @@ class SampleAgent:
     def __init__(self, api_key, model, session):
         self.session = session
 
-    def reply(self, text, *, on_chunk, on_notice, on_approve):
+    def reply(self, text, *, on_chunk, on_notice, on_approve, on_tool=None):
         on_chunk("第一段")
+        if text == "工具测试":
+            on_tool({"name": "read_local_file", "verb": "读取文件", "target": "README.md",
+                     "status": "ok", "detail": "", "phase": "start"})
+            on_tool({"name": "read_local_file", "verb": "读取文件", "target": "README.md",
+                     "status": "ok", "detail": "", "phase": "end"})
+            answer = "已读取。"
+            on_chunk(answer[3:])
+            self.session.save_turn(self.session.snapshot().last_turn, [
+                {"role": "user", "content": text},
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": "read_local_file", "arguments": json.dumps({"path": "README.md"})},
+                }]},
+                {"role": "tool", "tool_call_id": "call_1",
+                 "content": json.dumps({"path": "README.md", "text": "不应出现在历史里的正文"})},
+                {"role": "assistant", "content": answer},
+            ])
+            return answer
         if text == "审批测试":
             approved = on_approve(Approval("create_empty_file", "notes.md", "新建空文件"))
             answer = "第一段：" + ("通过" if approved else "拒绝")
@@ -103,6 +121,26 @@ class WebTests(unittest.TestCase):
                                             {"role": "assistant", "content": "第一段，第二段。"}])
         self.assertEqual(self.read_json("GET", f"/api/sessions/{second}")[1]["messages"], [])
         self.assertEqual(self.read_json("GET", "/api/sessions/99")[0], 404)
+
+    def test_tool_activity_streams_one_collapsed_line_and_survives_reload(self):
+        session = self.create()
+        response = self.request("POST", f"/api/sessions/{session}/chat", {"text": "工具测试"})
+        events = list(map(json.loads, response))
+        self.assertEqual(events[0], {"type": "ping"})
+        self.assertEqual(events[1], {"type": "chunk", "text": "第一段"})
+        self.assertEqual([(event["type"], event.get("phase")) for event in events[2:4]],
+                         [("tool", "start"), ("tool", "end")])
+        self.assertEqual({(event["verb"], event["target"], event["status"]) for event in events[2:4]},
+                         {("读取文件", "README.md", "ok")})
+        self.assertEqual(events[-1], {"type": "done", "text": "已读取。"})
+        history = self.read_json("GET", f"/api/sessions/{session}")[1]["messages"]
+        self.assertEqual(history, [
+            {"role": "user", "content": "工具测试"},
+            {"role": "assistant", "content": "已读取。",
+             "tools": [{"name": "read_local_file", "verb": "读取文件", "target": "README.md",
+                        "status": "ok", "detail": ""}]},
+        ])
+        self.assertNotIn("不应出现在历史里的正文", json.dumps(history, ensure_ascii=False))
 
     def test_approval_requires_one_explicit_authenticated_decision(self):
         session = self.create()

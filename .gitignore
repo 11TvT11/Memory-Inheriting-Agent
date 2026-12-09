@@ -22,6 +22,9 @@ dist/
 /exports/
 /outputs/
 
+# Runtime diagnostics
+/logs/
+
 # Editor and OS files
 .idea/
 .vscode/
@@ -30,3 +33,7 @@ Thumbs.db
 
 # Personal local skills
 /skills/
+
+# Temporary working folders and logs created while debugging
+/tmp*/
+/tmp*.log

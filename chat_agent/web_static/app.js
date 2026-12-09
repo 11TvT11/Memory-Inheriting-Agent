@@ -400,12 +400,141 @@
     if (follow) scrollToEnd();
   }
 
+  const cleanToolText = (value, limit) => {
+    if (typeof value !== 'string') return '';
+    const text = value.replace(/[\r\n\t]+/g, ' ').trim();
+    return text.length > limit ? `${text.slice(0, limit).trimEnd()}…` : text;
+  };
+
+  function toolSummaryText(items) {
+    const verbs = [];
+    let running = '';
+    for (const item of items) {
+      const verb = typeof item?.verb === 'string' ? item.verb.trim() : '';
+      if (!verb) continue;
+      if (item.running) { running = verb; continue; }
+      if (!verbs.includes(verb)) verbs.push(verb);
+    }
+    if (running) return `${verbs.length ? `已${verbs.join('，')}，` : ''}正在${running}…`;
+    if (!verbs.length) return '使用工具';
+    return `已${verbs.join('，')}${verbs.length >= 3 ? '等' : ''}`;
+  }
+
+  // One collapsed line per batch of calls, expandable for the locator, live
+  // progress and any error text. Built from <details> so it stays keyboard- and
+  // screen-reader-safe.
+  function createToolBlock() {
+    const details = document.createElement('details');
+    details.className = 'tool-log';
+    const summary = document.createElement('summary');
+    summary.className = 'tool-log-head';
+    const label = document.createElement('span');
+    label.className = 'tool-log-label';
+    const count = document.createElement('span');
+    count.className = 'tool-log-count';
+    summary.append(label, count);
+    const list = document.createElement('ol');
+    list.className = 'tool-log-items';
+    details.append(summary, list);
+    const block = { details, label, count, list, items: [], manual: false };
+    // Only a real click counts as manual; programmatic open() fires no click.
+    summary.addEventListener('click', () => { block.manual = true; });
+    return block;
+  }
+
+  function setToolExpanded(block, expanded) {
+    if (block.details.open !== expanded) block.details.open = expanded;
+  }
+
+  function refreshToolBlock(block) {
+    block.label.textContent = toolSummaryText(block.items);
+    block.count.textContent = String(block.items.length);
+    block.details.classList.toggle('tool-log--error', block.items.some((entry) => entry.failed));
+    block.details.classList.toggle('tool-log--running', block.items.some((entry) => entry.running));
+  }
+
+  function paintToolRow(entry) {
+    const state = entry.running ? 'running' : entry.failed ? 'error' : entry.skipped ? 'skipped' : 'done';
+    entry.row.className = `tool-log-item tool-log-item--${state}`;
+    entry.mark.textContent = entry.running ? '···' : entry.failed ? '✕' : entry.skipped ? '–' : '✓';
+    entry.mark.setAttribute('aria-label', entry.running ? '执行中' : entry.failed ? '未完成'
+      : entry.skipped ? '未执行' : '完成');
+    if (entry.detail) {
+      if (!entry.detailNode) {
+        entry.detailNode = document.createElement('span');
+        entry.detailNode.className = 'tool-log-detail';
+        entry.row.append(entry.detailNode);
+      }
+      entry.detailNode.textContent = entry.detail;
+      entry.detailNode.title = entry.detail;
+    } else if (entry.detailNode) {
+      entry.detailNode.remove();
+      entry.detailNode = null;
+    }
+  }
+
+  function appendToolItem(block, item, running = false) {
+    const entry = {
+      verb: cleanToolText(item?.verb, 24) || '调用工具',
+      target: cleanToolText(item?.target, 120),
+      detail: running ? '' : cleanToolText(item?.detail, 200),
+      failed: !running && item?.status === 'error',
+      skipped: !running && item?.status === 'skipped',
+      running,
+      row: document.createElement('li'),
+      mark: document.createElement('span'),
+      detailNode: null,
+    };
+    entry.mark.className = 'tool-log-mark';
+    entry.mark.setAttribute('role', 'img');
+    const verb = document.createElement('span');
+    verb.className = 'tool-log-verb';
+    verb.textContent = entry.verb;
+    entry.row.append(verb);
+    if (entry.target) {
+      const target = document.createElement('span');
+      target.className = 'tool-log-target';
+      target.textContent = entry.target;
+      target.title = entry.target;
+      entry.row.append(target);
+    }
+    entry.row.append(entry.mark);
+    paintToolRow(entry);
+    block.items.push(entry);
+    block.list.append(entry.row);
+    refreshToolBlock(block);
+    return entry;
+  }
+
+  // Calls run one at a time, so the first unfinished row owns the next result.
+  function settleToolItem(block, item) {
+    const pending = block.items.find((entry) => entry.running);
+    if (!pending) return appendToolItem(block, item);
+    pending.running = false;
+    pending.failed = item?.status === 'error';
+    pending.skipped = item?.status === 'skipped';
+    pending.detail = cleanToolText(item?.detail, 200);
+    paintToolRow(pending);
+    refreshToolBlock(block);
+    return pending;
+  }
+
+  function addToolBlock(items) {
+    const block = createToolBlock();
+    for (const item of items) appendToolItem(block, item);
+    ui.messages.append(block.details);
+    return block;
+  }
+
   function setConversation(data) {
     ui.messages.replaceChildren();
     ui.truncated.hidden = !data?.history_truncated;
     if (Array.isArray(data?.messages)) {
       for (const item of data.messages) {
         if ((item?.role === 'user' || item?.role === 'assistant') && typeof item.content === 'string') {
+          if (item.role === 'assistant' && Array.isArray(item.tools) && item.tools.length) {
+            addToolBlock(item.tools);
+          }
           addMessage(item.role, item.content);
         }
       }
@@ -649,6 +778,7 @@
     ui.status.textContent = '正在等待回复…';
     syncControls();
     let assistant;
+    let toolBlock = null;
     let copyAvailable = false;
     let completed = false;
     try {
@@ -677,6 +807,29 @@
           case 'notice':
             if (typeof event.text === 'string' && event.text) addNotice(event.text);
             break;
+          case 'tool': {
+            const follow = isAtEnd();
+            if (!toolBlock) {
+              toolBlock = createToolBlock();
+              ui.messages.insertBefore(toolBlock.details, assistant.message);
+            }
+            if (event.phase === 'start') {
+              appendToolItem(toolBlock, event, true);
+              // Stay open while a long build or render runs, so the row is visible.
+              setToolExpanded(toolBlock, true);
+              ui.status.textContent = `正在执行：${cleanToolText(event.verb, 24) || '工具'}`;
+            } else {
+              const entry = settleToolItem(toolBlock, event);
+              ui.status.textContent = entry.failed ? `未完成：${entry.verb}`
+                : entry.skipped ? `未执行：${entry.verb}` : `已完成：${entry.verb}`;
+              if (!toolBlock.manual && toolBlock.items.every((item) => !item.running)) {
+                setToolExpanded(toolBlock, false);
+              }
+            }
+            renderConversation();
+            if (follow) scrollToEnd();
+            break;
+          }
           case 'approval':
             showApproval(event);
             break;
@@ -708,6 +861,15 @@
       setText(ui.error, messageFor(error, '回复意外中断。请检查本地 Agent 是否仍在运行。'));
     } finally {
       closeApproval();
+      if (toolBlock && !completed) {
+        for (const entry of toolBlock.items.filter((item) => item.running)) {
+          entry.running = false;
+          entry.failed = true;
+          entry.detail = entry.detail || '本轮在工具执行过程中中断，未确认结果。';
+          paintToolRow(entry);
+        }
+        refreshToolBlock(toolBlock);
+      }
       if (assistant) {
         if (!assistant.body.textContent) assistant.message.remove();
         else assistant.copy.hidden = !copyAvailable;

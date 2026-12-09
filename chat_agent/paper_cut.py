@@ -3,14 +3,17 @@
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
+import shutil
 import signal
 import stat
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -22,6 +25,7 @@ if __package__:
 else:
     from safe_tools import Approval, PROJECT_ROOT, ToolError, _safe_path, _tool, clean_output, contains_secret
 
+log = logging.getLogger("chat_agent.paper_cut")
 
 ACTIONS = ("status", "preflight", "build", "demo", "render")
 VERSION = "0.8.194"
@@ -174,10 +178,33 @@ def _checked_path(root, relative, secret):
     return path
 
 
+def _stage_resource(source, target, limit):
+    """Copy one app-shipped runtime file (for example gsap.min.js).
+
+    Package managers and updaters may hardlink these files, so the strict
+    user-content rule (a single link only) cannot apply to them. The source is a
+    fixed path resolved by _resources(), not a value taken from the brief.
+    """
+    source = Path(source)
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+        raise ToolError(f"运行时资源不可用：{source.name}")
+    data = source.read_bytes()
+    if len(data) != info.st_size:
+        raise ToolError(f"运行时资源在读取时发生变化：{source.name}")
+    with target.open("xb") as stream:
+        stream.write(data)
+
+
 def _validate_asset(brief_dir, name, suffixes, secret):
     if not isinstance(name, str) or "\\" in name or Path(name).suffix.lower() not in suffixes:
         raise ToolError("素材路径必须使用正斜杠，且为允许的本地图片或音频格式。")
-    path = _checked_path(brief_dir, name, secret)
+    try:
+        path = _checked_path(brief_dir, name, secret)
+    except ToolError as exc:
+        raise ToolError(f"找不到素材 {name}；当前基准目录是 {brief_dir}。"
+                        f"素材分散在多个目录时请用 assets 指定基准目录（例如 assets=\".\" 表示工作区根），"
+                        f"并把清单里的路径写成工作区相对路径。原始错误：{exc}") from None
     extension = path.suffix.lower()
     limit = 48 * 1024**2 if extension in MEDIA_IMAGE else MAX_FILE
     with _open_file(path, limit) as (stream, info):
@@ -376,6 +403,12 @@ def _pinned_cli(package):
     return None
 
 
+def _which(name):
+    """A PATH executable, so a real ffmpeg wins over a bundled stub."""
+    found = shutil.which(name)
+    return Path(found) if found else None
+
+
 def _resources():
     home = Path.home()
     dsh = home / ".dsh"
@@ -388,10 +421,11 @@ def _resources():
     node = _first_file([_abs_setting("PAPER_CUT_NODE"), dependencies / f"node/bin/node{ext}"], executable=True)
     gsap = _first_file([_abs_setting("PAPER_CUT_GSAP"), dsh / "profiles/desktop/node_modules/dsh-hyperframes/skills/talking-head-recut/assets/vendor/gsap.min.js"])
     ffmpeg = _first_file([_abs_setting("PAPER_CUT_FFMPEG"), _abs_setting("HYPERFRAMES_FFMPEG_PATH"),
-                          *(p / f"ffmpeg{ext}" for p in compositors)], executable=True)
+                          _which(f"ffmpeg{ext}"), *(p / f"ffmpeg{ext}" for p in compositors)], executable=True)
     # The upstream Python template calls the literal command 'ffprobe'.
     ffprobe = _first_file([_abs_setting("PAPER_CUT_FFPROBE"), _abs_setting("HYPERFRAMES_FFPROBE_PATH"),
-                           *(p / f"ffprobe{ext}" for p in compositors)], executable=True, basename=f"ffprobe{ext}")
+                           _which(f"ffprobe{ext}"), *(p / f"ffprobe{ext}" for p in compositors)],
+                          executable=True, basename=f"ffprobe{ext}")
     cache = local / "npm-cache/_npx" if local else None
     npx = _children(cache, re.compile(r"[0-9a-f]{8,64}"))
     packages = [_abs_setting("PAPER_CUT_HYPERFRAMES_PACKAGE"), *(p / "node_modules/hyperframes" for p in npx)]
@@ -439,6 +473,78 @@ def _stage_error(stage, message):
     return _Blocked(f"{stage}：{message}")
 
 
+def _create_dir(target, timeout=10.0, *, ignore_existing=False):
+    """Create one directory, but never wait on the filesystem forever.
+
+    Security software, backup agents or cloud-sync clients can hold a create call
+    in a watched folder indefinitely; an unbounded hang looks exactly like a crash
+    and leaves the conversation stuck with no error.
+    """
+    target = Path(target)
+    outcome = {}
+
+    def create():
+        try:
+            os.mkdir(target)
+            outcome["ok"] = True
+        except FileExistsError as exc:
+            outcome["exists"] = exc
+        except OSError as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=create, name="paper-cut-mkdir", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        log.warning("在 %s 创建目录超过 %s 秒未返回，已停止等待", target.parent, timeout)
+        raise _Blocked(f"创建目录 {target} 超过 {timeout:g} 秒没有返回：系统调用被挂住了，"
+                       "常见原因是安全软件、备份或云同步在拦截该目录的写入。把该目录（或整个工作区）"
+                       "加入排除项，或把工作区换到别的本地磁盘后重试。")
+    if "error" in outcome:
+        log.warning("创建目录 %s 失败：%s", target, outcome["error"])
+        raise _Blocked(f"无法创建目录 {target}：{outcome['error']}")
+    if "exists" in outcome and not ignore_existing:
+        raise _Blocked(f"目录已存在，不会合并或覆盖：{target}")
+    return target
+
+
+def _scratch_dir(root, prefix, timeout=10.0):
+    target = Path(root) / f"{prefix}{uuid.uuid4().hex[:12]}"
+    _create_dir(target, timeout)
+    log.info("临时目录已创建：%s", target.name)
+    return target
+
+
+def _remove_tree(path, timeout=30.0):
+    """Remove scratch output without letting a stuck delete block the turn."""
+    def remove():
+        shutil.rmtree(path, ignore_errors=True)
+
+    worker = threading.Thread(target=remove, name="paper-cut-cleanup", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        log.warning("临时目录 %s 未能在 %s 秒内删除，已留下：%s", path.name, timeout, path)
+
+
+@contextmanager
+def _scratch(root, prefix):
+    target = _scratch_dir(root, prefix)
+    try:
+        yield target
+    finally:
+        _remove_tree(target)
+
+
+def _scratch_base():
+    """Scratch copies live in the OS temp folder, not next to the user's assets.
+
+    A workspace can forbid directory creation (security software, sync clients),
+    which would otherwise block preflight before it even reads the template.
+    """
+    return Path(tempfile.gettempdir())
+
+
 def _stop(process):
     if os.name == "nt":
         win = _abs_setting("SYSTEMROOT")
@@ -463,15 +569,18 @@ def _stop(process):
 
 def _run(stage, argv, cwd, env, scratch, secret):
     """Time/output limits and bounded reads from a regular temporary log, not pipes."""
+    log.info("阶段 %s 启动：%s（上限 %ss，cwd %s）", stage, Path(str(argv[0])).name,
+             LIMITS[stage], Path(str(cwd)).name)
+    started = time.monotonic()
     try:
-        with tempfile.TemporaryFile(mode="w+b", dir=scratch) as log:
+        with tempfile.TemporaryFile(mode="w+b", dir=scratch) as capture:
             proc = subprocess.Popen([str(arg) for arg in argv], cwd=str(cwd), env=env, shell=False,
-                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, stdout=capture, stderr=subprocess.STDOUT,
                                     start_new_session=os.name != "nt")
             deadline = time.monotonic() + LIMITS[stage]
             try:
                 while proc.poll() is None:
-                    if os.fstat(log.fileno()).st_size > MAX_LOG:
+                    if os.fstat(capture.fileno()).st_size > MAX_LOG:
                         raise _stage_error(stage, "日志超出上限，已请求停止进程。")
                     if time.monotonic() >= deadline:
                         raise _stage_error(stage, "超过时间上限，已请求停止进程。")
@@ -481,16 +590,21 @@ def _run(stage, argv, cwd, env, scratch, secret):
                         pass
             finally:
                 if proc.poll() is None:
+                    log.warning("阶段 %s 被强制停止（已运行 %.1f 秒）", stage, time.monotonic() - started)
                     _stop(proc)
-            log.seek(0)
-            data = log.read(MAX_LOG + 1)
+            capture.seek(0)
+            data = capture.read(MAX_LOG + 1)
         if len(data) > MAX_LOG:
             raise _stage_error(stage, "日志超出上限，结果未采用。")
         if proc.returncode:
             text = clean_output(data.decode("utf-8", errors="replace"), secret, MAX_LOG).strip()
+            log.warning("阶段 %s 退出码 %s，用时 %.1f 秒：%s", stage, proc.returncode,
+                        time.monotonic() - started, text[-300:].replace("\n", " ⏎ "))
             raise _stage_error(stage, f"退出码 {proc.returncode}。" + (f"\n{text[-900:]}" if text else ""))
+        log.info("阶段 %s 完成，用时 %.1f 秒，输出 %d 字节", stage, time.monotonic() - started, len(data))
         return data
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("阶段 %s 无法启动或结束：%s", stage, exc)
         raise _stage_error(stage, "当前环境无法启动或结束固定进程；未确认成功。") from None
 
 
@@ -586,8 +700,39 @@ def _load_record(path, limit, secret, kind):
     return record
 
 
+def _job_bases(root):
+    """Job folders live in the workspace, but the app folder is an allowed fallback.
+
+    A workspace can refuse directory creation (security software, sync clients,
+    read-only media), and the tool still has to finish; the project then lives in
+    the app's own outputs/paper-cut and only the final video is copied out.
+    """
+    bases = [Path(root) / JOBS]
+    app = PROJECT_ROOT / JOBS
+    if app not in bases:
+        bases.append(app)
+    return bases
+
+
+def _job_base(root, job_id):
+    for base_root in (Path(root), PROJECT_ROOT):
+        candidate = base_root / JOBS / job_id
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def _job(root, job_id, secret):
-    base = _directory(_checked_path(root, f"{JOBS}/{job_id}", secret))
+    located = None
+    for base_root in (Path(root), PROJECT_ROOT):
+        try:
+            located = _directory(_checked_path(base_root, f"{JOBS}/{job_id}", secret))
+        except ToolError:
+            continue
+        break
+    if located is None:
+        raise _Blocked("找不到该任务的工程记录；请先用 build 构建。")
+    base = located
     project = _directory(_checked_path(base, "project", secret))
     record = _load_record(_checked_path(base, "built.json", secret), MAX_BRIEF, secret, b"build")
     if (record.get("schema") != 1 or record.get("job_id") != job_id or type(record.get("synthetic")) is not bool
@@ -601,8 +746,18 @@ def _job(root, job_id, secret):
     return base, project, record
 
 
-def _present(action, status, record, probe=None):
-    prefix = f"{JOBS}/{record['job_id']}/project"
+def _present(action, status, record, probe=None, base=None, root=None):
+    base = base if base is not None else (_job_base(root, record["job_id"]) if root is not None else None)
+    project = base / "project" if base is not None else None
+    prefix = None
+    if project is not None and root is not None:
+        try:
+            prefix = project.relative_to(Path(root)).as_posix()
+        except ValueError:
+            prefix = str(project)
+    elif project is not None:
+        prefix = str(project)
+    prefix = prefix or f"{JOBS}/{record['job_id']}/project"
     result = {"action": action, "status": status, "job_id": record["job_id"], "synthetic": record["synthetic"],
               "frames": record["frames"], "fps": 30, "project_path": prefix, "cover_path": f"{prefix}/cover.png",
               "cover_thumb_path": f"{prefix}/cover-thumb.png", "qa_plan_path": f"{prefix}/qa-plan.json"}
@@ -631,7 +786,7 @@ def _output_dir(root):
     path = root
     for name in JOBS.split("/"):
         path /= name
-        path.mkdir(exist_ok=True)
+        _create_dir(path, ignore_existing=True)
         _directory(path)
     return path
 
@@ -722,14 +877,15 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
     if asset_base is not None:
         _directory(asset_base)
     record = None
+    log.info("paper-cut %s 开始：brief=%s assets=%s root=%s", action, brief, assets, root)
     try:
         if job_id is not None:
             base, project, record = _job(root, job_id, secret)
             probe = _existing_video(base, project, record, secret)
             if action == "status":
-                return _present(action, "rendered" if probe else "built", record, probe)
+                return _present(action, "rendered" if probe else "built", record, probe, root=root)
             if probe:
-                existing = _present(action, "rendered", record, probe)
+                existing = _present(action, "rendered", record, probe, root=root)
                 existing["message"] = "该任务已有已验证成片，本次未重新运行或覆盖。"
                 if output:
                     delivery = _delivery_dir(root, output, secret)
@@ -796,7 +952,7 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
                 report = {"job_id": job_id, "frames": record["frames"], "release": VERSION,
                           "size": size, "sha256": digest, **probe}
                 _write_json(marker, _signed_record(marker, report, secret, b"render"))
-            result = _present(action, "rendered", record, probe)
+            result = _present(action, "rendered", record, probe, base=base, root=root)
             if delivery is not None:
                 delivery.mkdir(parents=True, exist_ok=True)
                 _directory(delivery)
@@ -806,26 +962,32 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
             return result
         synthetic = action == "demo"
         templates = _template(skill_root, secret, demo=synthetic)
+        log.debug("模板已校验（%d 个文件）", len(templates))
         if synthetic:
             source = templates["examples/make_demo.py"][0]
             validated = None
         else:
             source = _checked_path(root, brief, secret)
             validated = _brief_inputs(source, secret, asset_base)
+            log.info("清单已校验：%d 个素材已确认，预计 %d 帧（30fps 约 %.1f 秒）",
+                     len(validated[1]), validated[3], validated[3] / 30)
         missing = _missing(action, resources, audio=validated is not None and validated[2])
         if missing:
             raise _Blocked("缺少本地依赖：" + ", ".join(missing) + "；未下载安装。")
+        log.info("依赖检查通过，等待用户确认 %s", action)
         if not _approval(action, source, approve, secret):
             return {"action": action, "status": "denied", "message": "未获得本次用户确认；没有执行。"}
+        log.info("已获得确认，复核输入与运行时")
         if (_template(skill_root, secret, demo=synthetic) != templates or _resources() != resources
                 or (validated is not None and (_checked_path(root, brief, secret) != source
                                                or _brief_inputs(source, secret, asset_base) != validated))):
             raise _Blocked("审批后输入、模板或运行时配置发生变化，未执行。")
+        log.info("复核通过，开始执行 %s", action)
         if action == "preflight":
-            with tempfile.TemporaryDirectory(prefix="paper-cut-preflight-", dir=root) as work:
-                scratch = Path(work)
+            with _scratch(_scratch_base(), "paper-cut-preflight-") as scratch:
                 script = _stage_template(templates, scratch / "skill")
                 staged = _stage_brief(source, validated, scratch / "input", secret, asset_base)
+                log.info("素材已复制 %d 个，开始运行模板预检（预计帧数 %d）", len(validated[1]), validated[3])
                 data = _run("preflight", _python(resources, script, [staged, scratch / "project", "--preflight"]),
                             scratch, _env(resources, scratch), scratch, secret)
                 summary = re.fullmatch(rb"Preflight OK: (\d+) rendered players, (\d+) shots, (\d+) frames; no output written\.\s*", data)
@@ -834,11 +996,15 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
             return {"action": action, "status": "preflight_ok", "brief": brief, "synthetic": False,
                     "players": int(summary[1]), "shots": int(summary[2]), "frames": int(summary[3]), "fps": 30,
                     "message": "基础输入与数据预检通过；没有构建或导出视频。"}
-        base = _output_dir(root) / uuid.uuid4().hex
-        base.mkdir()
+        try:
+            base = _output_dir(root) / uuid.uuid4().hex
+            _create_dir(base)
+        except _Blocked as exc:
+            log.warning("工作区无法创建 %s 下的工程目录（%s），改用应用目录存放", JOBS, exc)
+            base = _output_dir(PROJECT_ROOT) / uuid.uuid4().hex
+            _create_dir(base)
         project = base / "project"
-        with tempfile.TemporaryDirectory(prefix="build-", dir=base) as work:
-            scratch = Path(work)
+        with _scratch(base, "build-") as scratch:
             script = _stage_template(templates, scratch / "skill")
             env = _env(resources, scratch)
             if synthetic:
@@ -851,7 +1017,7 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
             else:
                 staged = _stage_brief(source, validated, scratch / "input", secret, asset_base)
             gsap = scratch / "gsap.min.js"
-            _transfer(resources["gsap"], 512 * 1024, gsap)
+            _stage_resource(resources["gsap"], gsap, 512 * 1024)
             _run("build", _python(resources, script, [staged, project, "--gsap", gsap]), scratch, env, scratch, secret)
             _directory(_checked_path(base, "project", secret))
             verifier = _checked_path(project, "verify.cjs", secret)
@@ -869,13 +1035,19 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
             completed = _build_record(project, validated[3], synthetic)
             marker = base / "built.json"
             _write_json(marker, _signed_record(marker, completed, secret, b"build"))
-        return _present(action, "built", completed)
+        return _present(action, "built", completed, base=base, root=root)
     except _Blocked as exc:
-        result = _present(action, "blocked", record) if record is not None else {"action": action, "status": "blocked"}
+        result = _present(action, "blocked", record, root=root) if record is not None else {"action": action, "status": "blocked"}
         result["message"] = clean_output(str(exc), secret)
+        log.info("paper-cut %s 未执行：%s", action, result["message"])
         return result
     except (OSError, ToolError) as exc:
-        result = _present(action, "blocked", record) if record is not None else {"action": action, "status": "blocked"}
-        result["message"] = (clean_output(str(exc), secret) if isinstance(exc, ToolError) else
-                             "所需文件缺失、已存在或当前环境无权访问；未确认完成，不会覆盖现有文件。")
+        result = _present(action, "blocked", record, root=root) if record is not None else {"action": action, "status": "blocked"}
+        if isinstance(exc, ToolError):
+            result["message"] = clean_output(str(exc), secret)
+            log.warning("paper-cut %s 参数或输入无效：%s", action, result["message"])
+        else:
+            result["message"] = "所需文件缺失、已存在或当前环境无权访问；未确认完成，不会覆盖现有文件。"
+            # The safe message hides which os call failed; the log keeps the details.
+            log.exception("paper-cut %s 遇到系统错误：%s", action, exc)
         return result

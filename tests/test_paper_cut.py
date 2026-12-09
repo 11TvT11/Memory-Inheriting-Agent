@@ -49,27 +49,38 @@ class PaperCutTests(unittest.TestCase):
         patcher = patch.object(pc, "_resources", return_value=self.resources)
         patcher.start()
         self.addCleanup(patcher.stop)
-        # Runner child process launch is tested without any dependency installation.
-        # This fixture shim keeps real path, staging, hashing and cleanup operations.
-        self.use_test_scratch()
 
-    def use_test_scratch(self):
-        from contextlib import contextmanager
-        import shutil
-        import uuid
+    def test_scratch_creation_reports_a_stall_instead_of_hanging(self):
+        import time
 
-        @contextmanager
-        def scratch(*, prefix, dir):
-            path = Path(dir) / (prefix + uuid.uuid4().hex)
-            path.mkdir()
-            try:
-                yield str(path)
-            finally:
-                shutil.rmtree(path)
+        with patch.object(pc.os, "mkdir", side_effect=lambda path: time.sleep(3)):
+            started = time.monotonic()
+            with self.assertRaisesRegex(pc._Blocked, "超过 0.2 秒没有返回"):
+                pc._scratch_dir(self.root, "probe-", timeout=0.2)
+            self.assertLess(time.monotonic() - started, 2.5)
 
-        patcher = patch.object(pc.tempfile, "TemporaryDirectory", side_effect=scratch)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def test_scratch_creation_reports_a_permission_error(self):
+        with patch.object(pc.os, "mkdir", side_effect=PermissionError("拒绝访问")):
+            with self.assertRaisesRegex(pc._Blocked, "无法创建目录"):
+                pc._scratch_dir(self.root, "probe-", timeout=2)
+
+    def test_existing_output_directory_is_reused_instead_of_failing(self):
+        first = pc._output_dir(self.root)
+        second = pc._output_dir(self.root)
+        self.assertEqual(first, second)
+        self.assertTrue(first.is_dir())
+
+    def test_job_outside_the_workspace_is_found_and_reported_absolutely(self):
+        app = Path(tempfile.mkdtemp(dir=Path.cwd()))
+        self.addCleanup(shutil.rmtree, app, True)
+        job = app / pc.JOBS / ("a" * 32)
+        (job / "project").mkdir(parents=True)
+        record = {"schema": 1, "job_id": "a" * 32, "synthetic": False, "frames": 540, "manifest": {}}
+        with patch.object(pc, "PROJECT_ROOT", app):
+            self.assertEqual(pc._job_base(self.root, "a" * 32), job)
+            presented = pc._present("build", "built", record, root=self.root)
+        self.assertEqual(presented["project_path"], str(job / "project"))
+        self.assertIsNone(pc._job_base(self.root, "b" * 32))
 
     @staticmethod
     def make_brief(directory):

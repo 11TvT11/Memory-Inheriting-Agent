@@ -11,10 +11,12 @@ if __package__:
     from .agent import DEFAULT_MODEL, ChatAgent, ChatError
     from .memory import MemoryStore, MemoryError
     from .safe_tools import terminal_text
+    from . import logsetup
 else:
     from agent import DEFAULT_MODEL, ChatAgent, ChatError
     from memory import MemoryStore, MemoryError
     from safe_tools import terminal_text
+    import logsetup
 
 
 def _show_sessions(store):
@@ -81,6 +83,7 @@ def _reply(agent, text):
 
 
 def main() -> int:
+    logsetup.setup()
     load_dotenv(Path(__file__).resolve().parents[1] / ".env", interpolate=False)
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not api_key:

@@ -54,6 +54,14 @@ DSML_CALL = (
 
 
 class ChatAgentTests(unittest.TestCase):
+    def test_paper_cut_prompt_preserves_confirmed_choices_and_validates_counts(self):
+        self.assertIn("历史记录是任务状态的一部分", SYSTEM_PROMPT)
+        self.assertIn("已确认的决定不可重问", SYSTEM_PROMPT)
+        self.assertIn("compRank", SYSTEM_PROMPT)
+        self.assertIn("不要求它按 ACS/KD 任一单项单调排列", SYSTEM_PROMPT)
+        self.assertIn("计划批人数之和必须等于剩余人数", SYSTEM_PROMPT)
+        self.assertIn("若已确认末尾无声", SYSTEM_PROMPT)
+
     def setUp(self):
         prompt = patch("chat_agent.agent._system_prompt", return_value=SYSTEM_PROMPT)
         prompt.start()
@@ -170,7 +178,11 @@ class ChatAgentTests(unittest.TestCase):
         send.side_effect = [response(None, [call]), response("| Player | ACS |\n|---|---|\n| 小林 | 190 |"), response("小林。")]
         chat = ChatAgent("test-key")
 
-        self.assertIn("| 小林 | 190 |", chat.reply(f"请把 {url} 提取成表格。"))
+        events = []
+        self.assertIn("| 小林 | 190 |", chat.reply(f"请把 {url} 提取成表格。", on_tool=events.append))
+        self.assertEqual([(item["phase"], item["verb"], item["target"]) for item in events],
+                         [("start", "提取表格", url), ("end", "提取表格", url)])
+        self.assertEqual([item["status"] for item in events], ["ok", "ok"])
         extract.assert_called_once_with(url=url)
         next_request = json.loads(send.call_args.args[0].data)
         self.assertEqual(next_request["messages"][-2], {"role": "assistant", "content": None, "tool_calls": [call]})
