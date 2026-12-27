@@ -13,6 +13,8 @@ else:
     from memory import _local_entry, MemoryError
     from safe_tools import clean_output, read_local_file, ToolError
 
+SEARCH_BYTE_LIMIT = 16 * 1024 * 1024
+
 SEARCH = {"type":"function","function":{"name":"search_history",
     "description":"按字面关键词检索本会话早期问答、任务和工具证据。用短关键词，返回有限片段和原文编号。失效证据须重新读取。",
     "parameters":{"type":"object","properties":{"query":{"type":"string","maxLength":80},
@@ -159,21 +161,24 @@ def search(store, args, previous):
             if len(hits) >= 12:
                 break
     try:
-        if before == store.number:
+        if "before" not in args:
             scan(store.number,previous)
         if not store.session:
             return {"hits":hits}
         store.session.store.open_session(store.session.id)
         if not _local_entry(store.session.raw,stat.S_ISDIR,optional=True):
             return {"hits":hits}
-        remaining = 16*1024*1024
+        remaining = SEARCH_BYTE_LIMIT
         for n in range(before-1,max(0,before-513),-1):
             if len(hits)>=12 or remaining<=0:
                 return {"hits":sorted(hits,key=lambda h:h["turn"]),"before":n+1}
             path = store.session.raw / f"{n:08}.json"
             info = _local_entry(path,stat.S_ISREG,optional=True)
-            if not info or info.st_nlink != 1 or info.st_size > remaining:
+            if not info or info.st_nlink != 1 or info.st_size > SEARCH_BYTE_LIMIT:
                 continue
+            # 本页余额不足时保留当前轮，下一页从这一轮开始重新计算额度。
+            if info.st_size > remaining:
+                return {"hits":sorted(hits,key=lambda h:h["turn"]),"before":n+1}
             remaining -= info.st_size
             items = json.loads(path.read_text(encoding="utf8"))
             if items[-1].get("workspace",store.workspace) == store.workspace:

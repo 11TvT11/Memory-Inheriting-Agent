@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from chat_agent.agent import ChatAgent, ExecutionAgent, ChatError
@@ -10,7 +11,7 @@ from chat_agent.decision import TaskTree, contract
 from chat_agent.memory import MemoryStore
 from chat_agent.web import read_transcript
 from chat_agent.safe_tools import Approval
-from chat_agent.evidence import validity
+from chat_agent.evidence import search, validity
 from test_agent import named_call
 
 
@@ -71,6 +72,30 @@ class DecisionTests(unittest.TestCase):
             result = json.loads(worker.call_args.args[0][-1]["content"])
             self.assertEqual(result["hits"][0]["validity"],"stale")
             self.assertNotIn("执行层私有材料",str(result))
+
+    def test_history_pages_resume_at_unread_turn(self):
+        store = SimpleNamespace(session=self.session, number=3, workspace=str(self.root), secret="test-key")
+        with patch.object(self.bot, "_completion", return_value={"content": "完成"}):
+            self.bot.reply("代号甲")
+            self.bot.reply("代号乙")
+        limit = max(path.stat().st_size for path in self.session.raw.glob("*.json"))
+        with patch("chat_agent.evidence.SEARCH_BYTE_LIMIT", limit):
+            first = search(store, {"query": "代号"}, [])
+            self.assertEqual([h["turn"] for h in first["hits"]], [2])
+            self.assertEqual(first["before"], 2)
+            second = search(store, {"query": "代号", "before": first["before"]}, [])
+            self.assertEqual([h["turn"] for h in second["hits"]], [1])
+            self.assertIsNone(second["before"])
+
+    def test_history_pages_skip_current_hits_on_resume(self):
+        store = SimpleNamespace(session=self.session, number=2, workspace=str(self.root), secret="test-key")
+        with patch.object(self.bot, "_completion", return_value={"content": "完成"}):
+            self.bot.reply("代号甲")
+        previous = [{"role": "assistant", "content": "代号乙"}] * 12
+        first = search(store, {"query": "代号"}, previous)
+        self.assertEqual(first["before"], 2)
+        second = search(store, {"query": "代号", "before": first["before"]}, previous)
+        self.assertEqual([h["turn"] for h in second["hits"]], [1])
 
     def test_reject_direct_execution_and_depth_four(self):
         tree = TaskTree("",None)
