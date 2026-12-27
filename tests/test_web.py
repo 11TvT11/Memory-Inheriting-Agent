@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from chat_agent.agent import ChatAgent
 from chat_agent.memory import MemoryStore
 from chat_agent.safe_tools import Approval
 from chat_agent.web import HOST, WebServer
@@ -84,6 +85,47 @@ class WebTests(unittest.TestCase):
         status, data = self.read_json("POST", "/api/sessions", {})
         self.assertEqual(status, 201)
         return data["session"]["id"]
+
+    def test_live_context_and_saved_session_usage_match(self):
+        self.server.agent_factory = ChatAgent
+        path = "/api/sessions/" + self.create()
+        with patch.object(ChatAgent, "_completion", return_value={"content": "完成", "usage": {
+                "prompt_tokens": 100, "completion_tokens": 12, "prompt_cache_hit_tokens": 64}}):
+            events = list(map(json.loads, self.request("POST", path + "/chat", {"text": "测试"})))
+        stats = [event for event in events if event["type"] == "stats"]
+        self.assertEqual([s["active"] for s in stats], [True, False, False])
+        self.assertEqual(stats[-1]["category"], "end")
+        self.assertEqual(stats[-1]["cached_tokens"], 64)
+        self.assertEqual(stats[-1]["output_tokens"], 12)
+        usage = [event for event in events if event["type"] == "context"]
+        self.assertEqual([item["phase"] for item in usage], ["ready", "idle"])
+        self.assertGreater(usage[0]["used"], 0)
+        self.assertEqual(self.read_json("GET", path)[1]["context"]["used"], usage[-1]["used"])
+        self.assertEqual(self.read_json("POST", path + "/stop", {"run": usage[0]["run"]})[0], 409)
+
+    def test_stop_only_affects_current_run(self):
+        self.server.agent_factory = ChatAgent
+        path = "/api/sessions/" + self.create()
+        release = threading.Event()
+
+        def wait(*args):
+            release.wait(3)
+            return {"content": "不应提交"}
+
+        with patch.object(ChatAgent, "_completion", side_effect=wait):
+            stream = self.request("POST", path + "/chat", {"text": "开始"})
+            self.assertEqual(json.loads(stream.readline())["type"], "ping")
+            run = json.loads(stream.readline())["run"]
+            try:
+                self.assertEqual(self.read_json("POST", path + "/stop", {"run": "old"})[0], 409)
+                self.assertEqual(self.read_json("POST", path + "/stop", {"run": run}, auth=False)[0], 403)
+                self.assertEqual(self.read_json("POST", path + "/stop", {"run": run})[0], 200)
+            finally:
+                release.set()
+            remaining = list(map(json.loads, stream))
+            self.assertIn("已停止", remaining[-1]["text"])
+            self.assertEqual(remaining[-2]["category"], "end")
+        self.assertEqual(self.read_json("GET", path)[1]["messages"], [])
 
     def test_static_page_provisions_token_but_never_api_key(self):
         response = self.request("GET", "/", auth=False)

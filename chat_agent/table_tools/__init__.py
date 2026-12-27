@@ -1,4 +1,4 @@
-"""DeepSeek tool schema and bounded execution for public tournament tables."""
+"""定义公开赛事表格的 DeepSeek 工具参数，并限制提取范围。"""
 
 import csv
 import json
@@ -10,6 +10,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 from .vlr import parse_stats
+from .calculations import statistics
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 VLR_PATH = re.compile(r"/event/stats/([0-9]+)(?:/[a-zA-Z0-9_-]+)?/?")
@@ -50,7 +51,7 @@ TABLE_TOOL = {
 
 
 class TableError(Exception):
-    """An extraction error safe to report to the user."""
+    """可以安全告知用户的表格提取错误。"""
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -143,8 +144,8 @@ def _read_saved_html(filename):
 def _parse_saved_table(html, section):
     from .haojiao import parse_tournament_html
 
-    # Identify the table from its markup; the browser's optional source comment
-    # supplies provenance only and is never fetched.
+    # 根据页面标记识别表格。浏览器可选的来源注释仅用于标明出处，
+    # 不会向其中的网址发起请求。
     kind, headers, rows = parse_tournament_html(html, section)
     site = "haojiao"
     if not rows and section != "standings":
@@ -168,14 +169,14 @@ def _parse_saved_table(html, section):
 
 
 def _spreadsheet_cell(value):
-    # Keep numeric values such as -1.2 intact; never export executable formulas.
+    # 保留 -1.2 等数值的原始形式，禁止导出可执行公式。
     candidate = value.lstrip()
     if candidate.startswith(("=", "+", "-", "@")) and not re.fullmatch(r"[+-]?\d+(?:\.\d+)?%?", candidate):
         return "'" + value
     return value
 
 
-def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None):
+def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None, *, task=""):
     if (url is None) == (html_file is None):
         raise TableError("请提供赛事网址或本地 HTML 文件，两者任选其一。")
     if section not in ("auto", "players", "standings"):
@@ -221,6 +222,8 @@ def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None)
     except OSError:
         raise TableError("提取到了表格，但无法在项目 exports 目录保存 CSV。") from None
 
+    # 全表仍在内存中时统计，避免从截断的预览推断全表排名。
+    stats = statistics(headers, rows, task)
     preview = []
     remaining = MAX_RESULT_CHARS
     for row in rows[:preview_rows]:
@@ -237,5 +240,6 @@ def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None)
         "rows": preview,
         "row_count": len(rows),
         "preview_truncated": len(preview) < len(rows),
+        **({"full_table_stats": stats} if stats else {}),
         "csv_path": filename.as_posix(),
     }

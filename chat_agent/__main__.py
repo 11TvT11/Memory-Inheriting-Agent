@@ -1,4 +1,4 @@
-"""Run the terminal chatbot with python -m chat_agent."""
+"""使用 python -m chat_agent 启动终端聊天程序。"""
 
 import os
 import sys
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Direct script execution puts this directory on sys.path but sets no package.
+# 直接运行脚本时，当前目录会加入 sys.path，但不会设置包名。
 if __package__:
     from .agent import DEFAULT_MODEL, ChatAgent, ChatError
     from .memory import MemoryStore, MemoryError
@@ -47,8 +47,11 @@ def _reply(agent, text):
             started = True
 
     def show_notice(notice):
-        # A notice can arrive between chunks; keep it out of the streamed Markdown.
-        notices.append(notice)
+        # 通知可能在两个文本片段之间到达，需与流式输出的 Markdown 分开显示。
+        if started:
+            notices.append(terminal_text(notice))
+        else:
+            print(terminal_text(notice), flush=True)
 
     def approve_cli(request):
         nonlocal started

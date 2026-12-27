@@ -1,9 +1,9 @@
-# Local secrets
+# 本地密钥
 .env
 .env.*
 !.env.example
 
-# Python and local development files
+# Python 和本地开发文件
 .venv/
 venv/
 __pycache__/
@@ -14,26 +14,26 @@ build/
 dist/
 *.egg-info/
 
-# Local conversation memory (may contain private chat history)
+# 本地会话记忆（可能包含私人聊天记录）
 /memory/
 
-# Saved website HTML and extracted tables
+# 保存的网页源码和提取的表格
 /imports/
 /exports/
 /outputs/
 
-# Runtime diagnostics
+# 运行日志
 /logs/
 
-# Editor and OS files
+# 编辑器和操作系统文件
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
 
-# Personal local skills
+# 个人本地技能
 /skills/
 
-# Temporary working folders and logs created while debugging
+# 调试时生成的临时工作目录和日志
 /tmp*/
 /tmp*.log

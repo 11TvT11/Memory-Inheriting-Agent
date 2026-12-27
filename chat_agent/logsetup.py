@@ -1,14 +1,14 @@
-"""Console and file diagnostics for the local Agent.
+"""本地助手的控制台和文件日志。
 
-The web server runs inside the console window opened by start_web.cmd, so a
-plain log line is visible without any extra tooling. Every line is also written
-to logs/agent-YYYYMMDD.log with DEBUG detail, which is what to send when a step
-appears to hang.
+网页服务运行在 start_web.cmd 打开的控制台窗口中，
+可直接在该窗口查看日志。
+日志文件 logs/agent-YYYYMMDD.log 还会记录 DEBUG 级别的细节，
+排查某个步骤卡住的问题时可提供相关日志片段。
 
-The console is written through a queue on a background thread. A console in
-QuickEdit selection mode stops accepting output and blocks the writing thread
-until the selection is cleared; without the queue that would freeze the whole
-conversation, which looks exactly like a hung tool.
+控制台输出经队列交给后台线程写入。
+在快速编辑模式下选中文字后，控制台会暂停接收输出，
+写入线程会一直阻塞到取消选择。
+如果没有队列隔离，整个会话都会停住，看起来就像工具失去响应。
 """
 
 import logging
@@ -29,7 +29,7 @@ _listener = None
 
 
 class _DropQueueHandler(logging.handlers.QueueHandler):
-    """Enqueue without ever blocking the caller when the console is stuck."""
+    """以非阻塞方式入队，避免控制台卡住时阻塞调用方。"""
 
     def enqueue(self, record):
         try:
@@ -39,7 +39,7 @@ class _DropQueueHandler(logging.handlers.QueueHandler):
 
 
 def setup(verbose=False, directory=None):
-    """Attach console and file handlers once; return the log file path."""
+    """只安装一次控制台和文件日志处理器，返回日志文件路径。"""
     logger = logging.getLogger(NAME)
     if getattr(logger, "_agent_configured", False):
         return getattr(logger, "_agent_log_path", None)
@@ -53,7 +53,7 @@ def setup(verbose=False, directory=None):
         handler = logging.FileHandler(path, encoding="utf-8")
         handler.setLevel(logging.DEBUG)
         handler.setFormatter(logging.Formatter(FILE_FORMAT))
-        # Registered first: the file must keep working even if the console stalls.
+        # 先注册文件处理器，确保控制台阻塞时仍能写入日志文件。
         logger.addHandler(handler)
     except OSError:
         path = None
@@ -75,7 +75,7 @@ def setup(verbose=False, directory=None):
 
 
 def reset():
-    """Detach every handler; used by tests so logging state cannot leak."""
+    """移除所有日志处理器，避免测试之间相互影响。"""
     global _listener
     logger = logging.getLogger(NAME)
     for handler in list(logger.handlers):

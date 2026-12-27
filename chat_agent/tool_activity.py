@@ -1,10 +1,10 @@
-"""Compact, display-safe summaries of tool activity for the chat transcript.
+"""为聊天记录生成简洁、可安全展示的工具活动摘要。
 
-The web UI shows one collapsed line per batch of tool calls. Everything here is
-derived from the model's call arguments and from the short error text of a
-result: full tool output (file contents, table rows, page bodies) never leaves
-this module, so expanding the panel cannot leak a result the transcript would
-not otherwise show.
+网页端将每批工具调用折叠成一行。
+摘要仅从模型的调用参数和工具结果中的简短错误信息生成。
+文件内容、表格行、网页正文等完整工具输出
+不会通过这个模块传递到界面，
+因此展开面板也不会泄露聊天记录之外的结果。
 """
 
 import json
@@ -15,6 +15,7 @@ MAX_TARGET = 120
 MAX_DETAIL = 160
 
 VERBS = {
+    "read_tool_result": "回查原文",
     "read_local_file": "读取文件",
     "read_local_skill": "读取技能",
     "list_local_skills": "查看技能",
@@ -32,9 +33,10 @@ VERBS = {
 }
 FALLBACK_VERB = "调用工具"
 
-# The first present key becomes the line's locator, so the collapsed summary is
-# still checkable ("修改文件 · 2-1/2026/晋升赛/brief.json") without expanding it.
+# 使用第一个有值的字段定位操作对象，
+# 方便用户直接核对折叠摘要中的目标，例如“修改文件 · 2-1/2026/晋升赛/brief.json”。
 TARGET_KEYS = {
+    "read_tool_result": ("result_id",),
     "read_local_file": ("path",),
     "read_local_skill": ("name",),
     "run_cli": ("path", "action"),
@@ -78,7 +80,7 @@ def _arguments(function):
 
 
 def describe(call, result=None):
-    """Describe one call as a small dict; malformed model output degrades quietly."""
+    """用小型字典描述单次调用，遇到格式异常的模型输出时使用默认值。"""
     function = call.get("function") if isinstance(call, dict) else None
     name = function.get("name") if isinstance(function, dict) else None
     name = name if isinstance(name, str) else ""
@@ -109,7 +111,7 @@ def describe(call, result=None):
 
 
 def summary(items):
-    """Return the collapsed line, e.g. 已读取文件，执行命令，修改文件等."""
+    """生成折叠摘要，例如“已读取文件、执行命令、修改文件等”。"""
     verbs = []
     for item in items:
         verb = item.get("verb") if isinstance(item, dict) else None
@@ -130,14 +132,26 @@ def _result(content):
     return parsed if isinstance(parsed, dict) else None
 
 
+def add_reference(item, view):
+    """网页只显示原文编号和处理方式，不携带摘要正文。"""
+    if not isinstance(view, dict) or not isinstance(view.get("mode"), str) or item["status"] != "ok":
+        return
+    label = {"direct": "直接读取", "extract": "本地提取", "delegate": "子 Agent 摘要", "split": "子 Agent 分片摘要"}.get(view.get("mode"))
+    ref = view.get("result_id")
+    if label and isinstance(ref, str) and re.fullmatch(r"r[0-9]{1,12}_[0-9a-f]{32}", ref):
+        item["detail"] = f"{label} · 原文编号 {ref}"
+
+
 def collect(messages):
-    """Recover the stored activity of one saved turn, in call order."""
-    results = {}
+    """按调用顺序还原已保存轮次中的工具活动。"""
+    results, views = {}, {}
     for message in messages:
         if isinstance(message, dict) and message.get("role") == "tool":
             call_id = message.get("tool_call_id")
             if isinstance(call_id, str):
                 results[call_id] = _result(message.get("content"))
+                if "model_content" in message:
+                    views[call_id] = _result(message["model_content"])
     items = []
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -149,5 +163,7 @@ def collect(messages):
             if len(items) >= MAX_ITEMS:
                 return items
             call_id = call.get("id") if isinstance(call, dict) else None
-            items.append(describe(call, results.get(call_id)))
+            item = describe(call, results.get(call_id))
+            add_reference(item, views.get(call_id))
+            items.append(item)
     return items

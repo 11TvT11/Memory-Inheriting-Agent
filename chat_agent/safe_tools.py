@@ -1,4 +1,4 @@
-"""Read-only text access and an allowlisted CLI (no arbitrary shell)."""
+"""提供只读文本访问和白名单内的命令行操作，不允许执行任意命令。"""
 
 import os
 import re
@@ -56,7 +56,7 @@ COPY_EXTERNAL_TOOL = _tool("copy_external_readonly", "读取工作区外的本�
 
 
 class ToolError(Exception):
-    """Error with a bounded, user-readable explanation."""
+    """包含简短、便于用户理解的错误说明。"""
 
 
 class Approval(NamedTuple):
@@ -66,7 +66,7 @@ class Approval(NamedTuple):
 
 
 def terminal_text(text):
-    """Remove controls (including ANSI escape and bidi controls), preserve layout."""
+    """移除控制字符，包括 ANSI 转义序列和双向文本控制符，同时保留排版。"""
     return "".join(char for char in text if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Zl", "Zp"})
 
 
@@ -93,7 +93,7 @@ def _safe_path(root, value, *, new=False):
     if not isinstance(value, str) or not 1 <= len(value) <= 420 or value != terminal_text(value):
         raise ToolError("路径格式无效。")
     try:
-        # Reject UNC/device paths, drive-relative paths, ADS, and traversal before filesystem lookup.
+        # 访问文件系统前，拒绝 UNC 路径、设备路径、驱动器相对路径、备用数据流和目录穿越。
         win = PureWindowsPath(value)
         if value.startswith(("\\", "//")) or win.is_reserved() or ":" in value or Path(value).is_absolute():
             raise ToolError("只接受工作区内的相对路径。")
@@ -162,7 +162,7 @@ def read_local_file(path, start_line=1, line_count=40, *, root=PROJECT_ROOT, sec
 
 
 def copy_external_readonly(source, destination, *, approve=None, root=PROJECT_ROOT, secret=""):
-    """Copy external regular files into imports without mutating the source or overwriting targets."""
+    """将外部普通文件复制到 imports 目录，保留源文件且不覆盖已有目标。"""
     if not isinstance(source, str) or not Path(source).is_absolute() or len(source) > 2048:
         raise ToolError("源路径必须是工作区外的绝对路径。")
     if not isinstance(destination, str) or not destination.startswith("imports/"):
@@ -260,7 +260,7 @@ def run_cli(action, path=None, *, filter=None, approve=None, root=PROJECT_ROOT, 
         effect = "新建一个目录，不会创建父目录" if action == "make_directory" else "新建一个空文本文件，不会覆盖现有文件"
         if approve is None or approve(Approval(action, str(target), effect)) is not True:
             return {"status": "denied", "message": "未获得本次终端确认；没有执行写入。"}
-        # Revalidate after the interactive confirmation and require the exact target.
+        # 用户交互确认后重新校验，确保实际目标与确认时完全一致。
         checked, _ = _safe_path(root, path, new=True)
         if checked != target:
             raise ToolError("确认后目标路径发生变化，未执行。")

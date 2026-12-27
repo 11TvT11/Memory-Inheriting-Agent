@@ -1,4 +1,4 @@
-"""Loopback web UI for the existing Agent. Run with python -m chat_agent.web."""
+"""仅监听本机回环地址的网页界面。使用 python -m chat_agent.web 启动。"""
 
 import argparse
 import json
@@ -14,10 +14,10 @@ from time import monotonic, time
 
 from dotenv import load_dotenv
 
-from .agent import DEFAULT_MODEL, ChatAgent, ChatError
-from .memory import TURN_FILE, MemoryError, MemoryStore
+from .agent import DEFAULT_MODEL, ChatAgent, ChatError, context_usage
+from .memory import TURN_FILE, MemoryError, MemoryStore, SessionBusy
 from .safe_tools import PROJECT_ROOT
-from .schedule_answer import supplemental_schedule_answer
+from .tool_registry import verified_answer
 from . import logsetup, tool_activity
 
 log = logging.getLogger("chat_agent.web")
@@ -25,7 +25,7 @@ log = logging.getLogger("chat_agent.web")
 HOST = "127.0.0.1"
 PORT = 8765
 STATIC = Path(__file__).with_name("web_static")
-SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings))?")
+SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop))?")
 APPROVAL_ROUTE = re.compile(r"/api/approvals/([a-f0-9]{32})")
 ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
 MAX_MESSAGE = 20_000
@@ -36,11 +36,11 @@ APPROVAL_SECONDS = 240
 
 
 class WorkspaceError(MemoryError):
-    """The requested workspace path is invalid; report it as a bad request."""
+    """请求中的工作区路径无效，应返回请求参数错误。"""
 
 
 def read_transcript(session):
-    """Read only visible user and final assistant text, including archived turns."""
+    """仅读取用户可见的提问和最终回答，包括已归档的轮次。"""
     try:
         paths = [path for _, path in sorted(session._files(session.raw, TURN_FILE), reverse=True)]
         turns, remaining = [], MAX_HISTORY_CHARS
@@ -54,9 +54,9 @@ def read_transcript(session):
             user, assistant = question["content"], answer["content"]
             if not isinstance(user, str) or not isinstance(assistant, str):
                 raise ValueError
-            # Existing turns may have streamed the primary rows before the final
-            # answer replaced them. Recover the combined view without rewriting history.
-            assistant = supplemental_schedule_answer(messages) or assistant
+            # 旧版可能先流式输出主要来源的赛程，再用最终回答替换。
+            # 读取时恢复合并后的内容，保留原始历史记录。
+            assistant = verified_answer(messages) or assistant
             tools = tool_activity.collect(messages)
             remaining -= len(user) + len(assistant) + sum(
                 len(item["verb"]) + len(item["target"]) + len(item["detail"]) for item in tools)
@@ -128,6 +128,7 @@ class WebServer(ThreadingHTTPServer):
         self.agent_factory = agent_factory
         self.approvals = BrowserApprovals()
         self.chat_lock = Lock()
+        self.active_run = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -193,7 +194,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session_payload(self, session):
         messages, truncated = read_transcript(session)
-        return {"session": self._session_info(session), "messages": messages, "history_truncated": truncated}
+        try:
+            usage = context_usage(session)
+        except (ChatError, MemoryError):
+            usage = None
+        return {"session": self._session_info(session), "messages": messages,
+                "history_truncated": truncated, "context": usage}
 
     def do_GET(self):
         if not self._authorize():
@@ -254,10 +260,9 @@ class Handler(BaseHTTPRequestHandler):
                     if workspace is not None:
                         workspace = self._validate_workspace(workspace)
                     session = self.server.store.create_session(title=title.strip(), workspace=workspace)
-                    info = self._session_info(session)
                 finally:
                     self.server.chat_lock.release()
-                self._json(201, {"session": info})
+                self._json(201, self._session_payload(session))
                 return
             match = APPROVAL_ROUTE.fullmatch(self.path)
             if match and data.keys() == {"approved"} and type(data["approved"]) is bool:
@@ -279,6 +284,14 @@ class Handler(BaseHTTPRequestHandler):
             if match and match[2] in {"branch", "delete"}:
                 self._mutate_session(match[1], match[2], data)
                 return
+            if match and match[2] == "stop":
+                active = self.server.active_run
+                if active and active[:2] == (match[1], data.get("run")):
+                    active[2].set()
+                    self._json(200, {"ok": True})
+                else:
+                    self._json(409, {"error": "本次任务已结束。"})
+                return
             if match and match[2] == "chat":
                 text = data.get("text")
                 if (data.keys() != {"text"} or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_MESSAGE
@@ -290,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._chat(match[1], text.strip())
                 return
+        except SessionBusy as exc:
+            self._json(409, {"error": str(exc)})
+            return
         except WorkspaceError as exc:
             self._json(400, {"error": str(exc)})
             return
@@ -376,9 +392,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._headers(200, "application/x-ndjson")
             agent = self.server.agent_factory(self.server.api_key, self.server.model, session=session)
+            options = {}
+            if isinstance(agent, ChatAgent):
+                run_id, cancel = secrets.token_hex(16), Event()
+                self.server.active_run = (session_id, run_id, cancel)
+                agent.cancelled = cancel.is_set
+                options["on_context"] = lambda info: emit("context", run=run_id, **info)
+                options["on_stats"] = lambda info: emit("stats", run=run_id, **info)
             emit("ping")
             try:
-                answer = agent.reply(text, on_chunk=lambda part: emit("chunk", text=part),
+                answer = agent.reply(text, **options, on_chunk=lambda part: emit("chunk", text=part),
                                      on_notice=lambda note: emit("notice", text=note),
                                      on_tool=lambda item: emit("tool", **item),
                                      on_approve=lambda request: self.server.approvals.ask(request, emit))
@@ -390,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
                          session_id, monotonic() - started, len(answer))
                 emit("done", text=answer)
         except OSError:
-            # Browser closed; pending approvals are removed and default to decline.
+            # 浏览器关闭后清除待处理的审批，默认拒绝执行。
             log.info("会话 %s 的连接已断开（用时 %.1f 秒），本轮中止", session_id, monotonic() - started)
         except Exception:
             log.exception("会话 %s 的网页请求异常终止（用时 %.1f 秒）", session_id, monotonic() - started)
@@ -399,6 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         finally:
+            self.server.active_run = None
             self.server.chat_lock.release()
 
 

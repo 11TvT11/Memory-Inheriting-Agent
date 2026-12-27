@@ -1,4 +1,4 @@
-"""Extract tables visible in the dynamically rendered Haojiao tournament page."""
+"""提取号角赛事页面动态渲染后可见的表格。"""
 
 import re
 from pathlib import PurePosixPath
@@ -21,7 +21,7 @@ def _text(node):
 
 def parse_players(html):
     soup = BeautifulSoup(html, "html.parser")
-    # Ant Design may put the header and the scrollable body in separate tables.
+    # Ant Design 可能将表头和可滚动的表体分别放在两个表格中。
     for container in soup.select(f"{ROOT} .ant-table, {ROOT} table"):
         columns = [_text(cell) for cell in container.select("thead tr > th:not(.ant-table-cell-scrollbar)")]
         if "选手" not in columns or "ACS" not in columns:
@@ -61,7 +61,7 @@ def parse_standings(html):
             body = head.find_next_sibling()
             if not body:
                 continue
-            # The standings widget uses divs, with a group label and a toggle column.
+            # 积分榜组件使用 div 元素，包含分组标签和切换列。
             headings = [_text(item) for item in head.select(f":scope > {cell}")]
             if not headings:
                 headings = [_text(item) for item in head.find_all(["div", "span"], recursive=False)]
@@ -96,7 +96,7 @@ def parse_standings(html):
 
 
 def parse_tournament_html(html, section):
-    """Return the requested table from HTML without running scripts or making requests."""
+    """从 HTML 中提取指定表格，期间不执行脚本，也不发送网络请求。"""
     choices = ("players", "standings") if section == "auto" else (section,)
     for kind in choices:
         parser = parse_players if kind == "players" else parse_standings

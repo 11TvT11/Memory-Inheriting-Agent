@@ -55,7 +55,7 @@
       throw new RequestError('缺少本地访问令牌。请通过 Agent 启动时显示的本地地址打开此页面。');
     }
     const headers = { 'X-Agent-Token': token, Accept: stream ? 'application/x-ndjson' : 'application/json' };
-    // Keep the same-origin POST Origin header despite the page's no-referrer policy.
+    // 即使页面采用 no-referrer 策略，同源 POST 请求也要保留 Origin 请求头。
     const options = { headers, cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin' };
     if (json !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -246,6 +246,7 @@
       json: { title: options.title || '', workspace: options.workspace || state.defaultWorkspace },
     });
     saveSession(data?.session);
+    newUsage = data.context;
     return data?.session;
   }
 
@@ -420,9 +421,9 @@
     return `已${verbs.join('，')}${verbs.length >= 3 ? '等' : ''}`;
   }
 
-  // One collapsed line per batch of calls, expandable for the locator, live
-  // progress and any error text. Built from <details> so it stays keyboard- and
-  // screen-reader-safe.
+  // 每批调用折叠为一行，展开后可查看操作对象、
+  // 实时进度和错误信息。使用原生 <details> 元素，
+  // 方便键盘和屏幕阅读器用户操作。
   function createToolBlock() {
     const details = document.createElement('details');
     details.className = 'tool-log';
@@ -437,7 +438,7 @@
     list.className = 'tool-log-items';
     details.append(summary, list);
     const block = { details, label, count, list, items: [], manual: false };
-    // Only a real click counts as manual; programmatic open() fires no click.
+    // 只有实际点击才算手动操作，通过程序展开面板不会触发点击事件。
     summary.addEventListener('click', () => { block.manual = true; });
     return block;
   }
@@ -506,7 +507,7 @@
     return entry;
   }
 
-  // Calls run one at a time, so the first unfinished row owns the next result.
+  // 工具按顺序执行，因此下一条结果对应第一行未完成的调用。
   function settleToolItem(block, item) {
     const pending = block.items.find((entry) => entry.running);
     if (!pending) return appendToolItem(block, item);
@@ -526,7 +527,84 @@
     return block;
   }
 
+  let currentRun = null;
+  let newUsage = null;
+  const stopTask = byId('stop-task');
+
+  function showStats(info) {
+    const fmt = n => n.toLocaleString('zh-CN');
+    const labels = {main: '主模型', compression: '压缩中', child: '子 Agent'};
+    byId('run-stats').hidden = false;
+    byId('stats-phase').textContent = info.active ? labels[info.category] : '本轮';
+    const pending = info.requests - Number(info.active) > info.measured;
+    byId('stats-total').textContent = info.measured
+      ? fmt(info.input_tokens + info.output_tokens) + (pending ? '（部分）' : '') : '—';
+    byId('stats-io').textContent = info.measured
+      ? '输入 ' + fmt(info.input_tokens) + ' · 输出 ' + fmt(info.output_tokens) : '等待用量回传';
+    if (!info.measured && info.category === 'end') byId('stats-io').textContent = '未返回用量';
+    byId('stats-cache').textContent = info.cache_input
+      ? fmt(info.cached_tokens) + ' (' + (100 * info.cached_tokens / info.cache_input).toFixed(1) + '%)' : '—';
+    byId('stats-child').textContent = fmt(info.child_calls);
+    byId('stats-compress').textContent = fmt(info.compression_calls);
+  }
+
+  function showContext(info) {
+    const meter = byId('context-meter');
+    meter.hidden = !info?.limit;
+    if (meter.hidden) return;
+    const { used, limit, phase, done, total, cycle, compactions } = info;
+    const percent = used / limit * 100;
+    const bar = byId('context-bar');
+    bar.value = Math.min(percent, 100);
+    bar.classList.toggle('high', percent >= 75);
+    byId('context-percent').textContent = percent.toFixed(1) + '%';
+    byId('context-count').textContent = '约 ' + used.toLocaleString('zh-CN') + ' / ' + limit.toLocaleString('zh-CN') + ' token';
+    const progress = byId('context-progress');
+    const compressing = phase === 'history' || phase === 'fragment';
+    progress.hidden = !compressing;
+    let note = '';
+    if (compressing) {
+      progress.value = total ? 100 * done / total : 0;
+      note = phase === 'history' ? '压缩历史 · ' + done + ' / ' + total + ' 轮' :
+        '压缩任务材料 · ' + Math.floor(progress.value) + '%';
+    } else if (phase === 'deferred') {
+      note = '压缩未完成，下轮重试';
+    } else if (phase === 'overflow') {
+      note = '模型窗口超限，正在缩短输入并重试…';
+    } else if (phase === 'continue') {
+      note = '检查点已保存，正在自动续轮…';
+    } else if (compactions) {
+      note = '已自动压缩 ' + compactions + ' 次';
+    }
+    if (cycle) note += (note ? ' · ' : '') + '自动续轮 ' + cycle;
+    byId('context-phase').textContent = note;
+    byId('context-work').hidden = !note;
+    if (info.run && phase !== 'idle') {
+      currentRun = info.run;
+      stopTask.hidden = false;
+    }
+    if (phase === 'idle') stopTask.hidden = true;
+  }
+
+  stopTask.addEventListener('click', async () => {
+    const run = currentRun;
+    if (!run) return;
+    stopTask.disabled = true;
+    ui.status.textContent = '等待当前操作结束后停止…';
+    try {
+      await request(sessionPath(currentId()) + '/stop', { json: { run } });
+    } catch (error) {
+      if (currentRun === run) {
+        stopTask.disabled = false;
+        setText(ui.error, messageFor(error, '未能停止任务。'));
+      }
+    }
+  });
+
   function setConversation(data) {
+    byId('run-stats').hidden = true;
+    showContext(data?.context || (currentId() ? newUsage : null));
+    newUsage = null;
     ui.messages.replaceChildren();
     ui.truncated.hidden = !data?.history_truncated;
     if (Array.isArray(data?.messages)) {
@@ -774,6 +852,12 @@
     if (!text || !canChat()) return;
     const draftId = currentId();
     state.stream = true;
+    byId('run-stats').hidden = true;
+    let started = performance.now();
+    let timer;
+    const tick = () => {
+      byId('stats-time').textContent = ((performance.now() - started) / 1000).toFixed(1) + ' 秒';
+    };
     setText(ui.error, '');
     ui.status.textContent = '正在等待回复…';
     syncControls();
@@ -796,6 +880,16 @@
       scrollToEnd();
       await readStream(response, (event) => {
         switch (event.type) {
+          case 'stats':
+            showStats(event);
+            started = performance.now() - event.elapsed_ms;
+            tick();
+            if (event.category === 'end') clearInterval(timer);
+            else if (!timer) timer = setInterval(tick, 200);
+            break;
+          case 'context':
+            showContext(event);
+            break;
           case 'chunk':
             if (typeof event.text === 'string' && event.text) {
               const follow = isAtEnd();
@@ -815,7 +909,7 @@
             }
             if (event.phase === 'start') {
               appendToolItem(toolBlock, event, true);
-              // Stay open while a long build or render runs, so the row is visible.
+              // 长时间构建或渲染时保持面板展开，让用户能看到进度。
               setToolExpanded(toolBlock, true);
               ui.status.textContent = `正在执行：${cleanToolText(event.verb, 24) || '工具'}`;
             } else {
@@ -844,7 +938,7 @@
             throw new RequestError(typeof event.text === 'string' && event.text ? event.text : '本轮回复未能完成。');
           case 'done': {
             const follow = isAtEnd();
-            // The saved final answer can omit text emitted before a tool call.
+            // 保存的最终回答可能不包含工具调用前已输出的文字。
             if (typeof event.text === 'string' && event.text) content.data = event.text;
             if (follow) scrollToEnd();
             return true;
@@ -860,7 +954,12 @@
       }
       setText(ui.error, messageFor(error, '回复意外中断。请检查本地 Agent 是否仍在运行。'));
     } finally {
+      clearInterval(timer);
       closeApproval();
+      currentRun = null;
+      stopTask.hidden = true;
+      stopTask.disabled = false;
+      if (!completed) byId('context-work').hidden = true;
       if (toolBlock && !completed) {
         for (const entry of toolBlock.items.filter((item) => item.running)) {
           entry.running = false;

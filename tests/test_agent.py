@@ -54,6 +54,21 @@ DSML_CALL = (
 
 
 class ChatAgentTests(unittest.TestCase):
+    @patch("chat_agent.provider.urlopen")
+    def test_usage_only_stream_events_and_missing_usage(self, send):
+        stats = []
+        usage = {"prompt_tokens":42, "completion_tokens":5, "prompt_cache_hit_tokens":32}
+        frame = b"data: " + json.dumps({"choices":[],"usage":usage}).encode() + b"\n\n"
+        send.side_effect = [io.BytesIO(event({"content":"好"}, "stop")+frame+frame+b"data: [DONE]\n\n"), response("收到")]
+        bot = ChatAgent("test-key")
+        bot.reply("查询", on_stats=stats.append)
+        self.assertEqual(stats[-1]["input_tokens"],42)
+        self.assertEqual(stats[-1]["cache_input"],42)
+        self.assertEqual(stats[-1]["measured"],1)
+        bot.reply("下一步", on_stats=stats.append)
+        self.assertEqual(stats[-1]["measured"],0)
+        self.assertNotIn("prompt_cache_hit_tokens", str(send.call_args.args[0].data))
+
     def test_paper_cut_prompt_preserves_confirmed_choices_and_validates_counts(self):
         self.assertIn("历史记录是任务状态的一部分", SYSTEM_PROMPT)
         self.assertIn("已确认的决定不可重问", SYSTEM_PROMPT)
@@ -67,7 +82,7 @@ class ChatAgentTests(unittest.TestCase):
         prompt.start()
         self.addCleanup(prompt.stop)
 
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.provider.urlopen")
     def test_text_is_emitted_before_the_stream_finishes(self, send):
         chunks = []
 
@@ -87,7 +102,7 @@ class ChatAgentTests(unittest.TestCase):
         self.assertEqual(chunks, ["你", "好！"])
         self.assertEqual(send.call_args.args[0].get_header("Accept"), "text/event-stream")
 
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.provider.urlopen")
     def test_incomplete_stream_does_not_save_partial_text(self, send):
         send.side_effect = [io.BytesIO(event({"content": "不完整"})), response("正常回复")]
         chat = ChatAgent("test-key")
@@ -101,8 +116,8 @@ class ChatAgentTests(unittest.TestCase):
             {"role": "user", "content": "重试。"},
         ])
 
-    @patch("chat_agent.agent.extract_web_table")
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.tool_registry.extract_web_table")
+    @patch("chat_agent.provider.urlopen")
     def test_interrupted_tool_stream_never_runs_the_tool(self, send, extract):
         call = dict(tool_call("call_1", "https://www.vlr.gg/event/stats/42"), index=0)
         send.return_value = io.BytesIO(event({"tool_calls": [call]}) + event({}, "tool_calls"))
@@ -110,7 +125,7 @@ class ChatAgentTests(unittest.TestCase):
             ChatAgent("test-key").reply("提取表格。")
         extract.assert_not_called()
 
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.provider.urlopen")
     def test_second_turn_sends_both_sides_of_history(self, send):
         send.side_effect = [response("你好，小林！"), response("你叫小林。")]
         agent = ChatAgent("test-key")
@@ -134,9 +149,10 @@ class ChatAgentTests(unittest.TestCase):
             "tool_choice": "auto",
             "thinking": {"type": "disabled"},
             "stream": True,
+            "stream_options": {"include_usage": True},
         })
 
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.provider.urlopen")
     def test_reset_drops_history(self, send):
         send.side_effect = [response("旧回复"), response("新回复")]
         agent = ChatAgent("test-key")
@@ -150,7 +166,7 @@ class ChatAgentTests(unittest.TestCase):
             {"role": "user", "content": "新问题"},
         ])
 
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.provider.urlopen")
     def test_failed_requests_do_not_pollute_history(self, send):
         http_error = HTTPError(API_URL, 401, "Unauthorized", {}, io.BytesIO(b"private-response-body"))
         send.side_effect = [response("第一轮回复"), http_error, response(None), response("成功")]
@@ -168,8 +184,8 @@ class ChatAgentTests(unittest.TestCase):
             "第一轮问题", "第一轮回复", "重试问题",
         ])
 
-    @patch("chat_agent.agent.extract_web_table")
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.tool_registry.extract_web_table")
+    @patch("chat_agent.provider.urlopen")
     def test_model_selects_the_tool_and_receives_its_result(self, send, extract):
         url = "https://www.vlr.gg/event/stats/9000/a-different-event?min_rounds=12"
         call = tool_call("call_01", url)
@@ -194,8 +210,8 @@ class ChatAgentTests(unittest.TestCase):
         self.assertIn(tool_result, json.loads(send.call_args.args[0].data)["messages"])
         extract.assert_called_once()
 
-    @patch("chat_agent.agent.extract_web_table")
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.tool_registry.extract_web_table")
+    @patch("chat_agent.provider.urlopen")
     def test_tool_error_is_returned_to_model_without_repeating_the_request(self, send, extract):
         url = "https://web.haojiao.cc/wiki/tour/game123/event456"
         extract.side_effect = TableError("该站点拒绝访问。")
@@ -207,10 +223,10 @@ class ChatAgentTests(unittest.TestCase):
         self.assertEqual([tool["tool_call_id"] for tool in tools], ["call_01", "call_02"])
         self.assertEqual(json.loads(tools[0]["content"]), {"error": "该站点拒绝访问。"})
 
-    @patch("chat_agent.agent.read_schedule", return_value={"source": "VLR.gg", "matches": []})
-    @patch("chat_agent.agent.read_haojiao_schedule", return_value={"unverified_dates": ["2026-12-07"]})
-    @patch("chat_agent.agent.web_search", return_value={"results": [{"url": "https://web.haojiao.cc/"}]})
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.tool_registry.read_schedule", return_value={"source": "VLR.gg", "matches": []})
+    @patch("chat_agent.tool_registry.read_haojiao_schedule", return_value={"unverified_dates": ["2026-12-07"]})
+    @patch("chat_agent.tool_registry.web_search", return_value={"results": [{"url": "https://web.haojiao.cc/"}]})
+    @patch("chat_agent.provider.urlopen")
     def test_rounds_can_search_read_haojiao_and_check_missing_schedule_days(self, send, search, read_calendar, schedule):
         send.side_effect = [
             response(None, [named_call("search", "web_search", query="号角 近期赛程")]),
@@ -224,7 +240,7 @@ class ChatAgentTests(unittest.TestCase):
         read_calendar.assert_called_once_with(days=5, api_key="test-key")
         schedule.assert_called_once_with(days=5, start_on="2026-12-07", secret="test-key")
 
-    @patch("chat_agent.agent.run_paper_cut", return_value={"status": "denied"})
+    @patch("chat_agent.tool_registry.run_paper_cut", return_value={"status": "denied"})
     def test_paper_cut_uses_the_existing_user_approval_callback(self, run_paper_cut):
         agent = ChatAgent("test-key")
         approve = lambda _: False
@@ -235,8 +251,8 @@ class ChatAgentTests(unittest.TestCase):
         self.assertIn("error", result)
         run_paper_cut.assert_called_once()
 
-    @patch("chat_agent.agent.run_project_tests")
-    @patch("chat_agent.agent.edit_code")
+    @patch("chat_agent.tool_registry.run_project_tests")
+    @patch("chat_agent.tool_registry.edit_code")
     def test_development_approval_is_a_trusted_callback_never_a_tool_argument(self, edit_code, run_tests):
         agent = ChatAgent("test-key")
         approve = lambda _: False
@@ -251,8 +267,8 @@ class ChatAgentTests(unittest.TestCase):
             agent._run_tool(named_call("tests-2", "run_project_tests"), {}, "跑测试", approve)
             run_tests.assert_called_once_with(approve=approve, secret="test-key", root=agent.workspace)
 
-    @patch("chat_agent.agent.extract_web_table", return_value={"source": "saved_html", "rows": [["小林"]]})
-    @patch("chat_agent.agent.urlopen")
+    @patch("chat_agent.tool_registry.extract_web_table", return_value={"source": "saved_html", "rows": [["小林"]]})
+    @patch("chat_agent.provider.urlopen")
     def test_saved_html_requires_the_exact_path_in_the_current_user_message(self, send, extract):
         path = r"C:\赛事资料\第一 周\号角.html"
         user_input = f'"{path}"提取表格'
@@ -270,7 +286,7 @@ class ChatAgentTests(unittest.TestCase):
         self.assertEqual(agent.reply("再读取一次。"), "请重新指定文件。")
         extract.assert_called_once()
 
-    @patch("chat_agent.agent.read_local_file")
+    @patch("chat_agent.tool_registry.read_local_file")
     def test_file_tools_use_the_session_workspace_as_root(self, read_file):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
             root = Path(tmp)
@@ -324,7 +340,7 @@ class ChatAgentTests(unittest.TestCase):
         self.assertEqual(strip_dsml("答案<｜｜DSML｜｜ calls>\n</｜｜DSML｜｜ calls>"), "答案")
         self.assertNotIn("DSML", strip_dsml(DSML_CALL))
 
-    @patch("chat_agent.agent.run_cli", return_value={"entries": ["SKILL.md"]})
+    @patch("chat_agent.tool_registry.run_cli", return_value={"entries": ["SKILL.md"]})
     def test_text_form_tool_call_is_executed_and_the_markup_is_hidden(self, run_cli):
         agent = ChatAgent("test-key")
         chunks = []
@@ -343,7 +359,7 @@ class ChatAgentTests(unittest.TestCase):
         pieces = ["<", "｜｜DS", "ML｜｜ calls>\n", "<｜｜DSML｜｜ invoke name=\"run_cli\">\n",
                   "</｜｜DSML｜｜ invoke>", "</｜｜DSML｜｜ calls>"]
         self.assertEqual("".join(stream.feed(piece) for piece in pieces) + stream.flush(), "")
-        # A closing tag split into tiny pieces must still be recognised.
+        # 即使结束标签被拆成多个很短的片段，也应能正确识别。
         closing = "</｜｜DSML｜｜ calls>"
         chunks = [DSML_CALL[:-len(closing)], *list(closing)]
         self.assertEqual("".join(stream.feed(piece) for piece in chunks) + stream.flush(), "")

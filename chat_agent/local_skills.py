@@ -1,4 +1,4 @@
-"""Read workspace skill cards as data; executable adapters are registered in code."""
+"""将工作区技能说明作为数据读取，可执行的适配器由代码注册。"""
 
 import re
 from pathlib import Path
@@ -50,7 +50,7 @@ def read_local_skill(name, doc="skill", start_line=1, *, root=PROJECT_ROOT, secr
     if not isinstance(name, str) or not SLUG.fullmatch(name) or not isinstance(doc, str) or doc not in DOCS:
         raise ToolError("技能名或文档类别无效。")
     read_local_file(f"skills/{name}/SKILL.md", line_count=1, root=Path(root), secret=secret)
-    # Slice by whole source lines; avoid skipping text at the generic read cap.
+    # 按完整的源文件行分段读取，避免达到通用读取上限时遗漏文本。
     for count in (12, 6, 3, 1):
         result = read_local_file(f"skills/{name}/{DOCS[doc]}", start_line, count, root=Path(root), secret=secret)
         content_lines = result["content"].split("\n")

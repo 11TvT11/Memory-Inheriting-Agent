@@ -1,4 +1,4 @@
-"""Human-approved source edits and one fixed project test entry point."""
+"""提供逐次人工审批的源码编辑功能和固定的项目测试入口。"""
 
 import difflib
 import hashlib
@@ -32,7 +32,8 @@ _WRITE_LOCK = Lock()
 _MODULE = re.compile(r"[a-z_][a-z0-9_]*\.py\Z")
 _PROTECTED = frozenset({
     "__init__.py", "__main__.py", "agent.py", "dev_tools.py", "safe_tools.py", "web.py",
-    "memory.py", "web_search.py", "web_fetch.py", "haojiao.py",
+    "memory.py", "executions.py", "provider.py", "prompts.py", "context_manager.py",
+    "tool_registry.py", "task_run.py", "tool_results.py", "result_router.py", "web_search.py", "web_fetch.py", "haojiao.py",
 })
 
 EDIT_TOOL = {"type": "function", "function": {
@@ -63,9 +64,9 @@ TEST_TOOL = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
 }}
 
-# -I -S keeps user site, .pth, Python environment options and implicit cwd imports
-# out of interpreter startup. Add only the explicit project and install paths after
-# importing the stdlib runner. The positional unittest arguments below are fixed.
+# 使用 -I -S 启动解释器，排除用户包目录、.pth 文件、Python 环境选项和当前目录的隐式导入。
+# 先导入标准库测试运行器，再显式加入项目目录和依赖安装路径。
+# 下方 unittest 的位置参数固定不变。
 _TEST_BOOTSTRAP = """\
 import os
 import sys
@@ -91,8 +92,8 @@ def _edit_target(root, path, create, secret, policy="project"):
         raise ToolError("路径格式无效。")
     *dirs, name = path.replace("\\", "/").casefold().split("/")
     if policy == "workspace":
-        # Outside the app's own source tree the whole session workspace is editable,
-        # still limited to text files and blocked from hidden/credential paths.
+        # 在应用自身源码目录之外，编辑范围覆盖整个会话工作区，
+        # 但仅限文本文件，且禁止访问隐藏路径和凭据路径。
         if not dirs and not name:
             raise ToolError("请指定工作区内的文件路径。")
         if PurePosixPath(name).suffix not in TEXT_EXTENSIONS:
@@ -145,7 +146,7 @@ def _source_bytes(text, secret):
         raise ToolError("编辑内容必须为文本。")
     if len(text) > _MAX_SOURCE_BYTES or text.count("\n") > _MAX_SOURCE_LINES:
         raise ToolError("源码超过单次编辑上限（64 KiB / 2000 行）。")
-    normalized = text.replace("\r\n", "\n")  # Used only for validation; writes keep the original bytes.
+    normalized = text.replace("\r\n", "\n")  # 仅用于校验，写入时保留原始字节。
     if terminal_text(normalized) != normalized:
         raise ToolError("源码含不可见控制字符，无法安全展示完整差异。")
     if contains_secret(normalized, secret):
@@ -182,7 +183,7 @@ def _diff(relative, original, updated, create, secret):
 
 
 def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root=PROJECT_ROOT, policy="project"):
-    """Create a new file or replace exactly one substring after a per-call diff approval."""
+    """逐次审批差异后，创建新文件或替换唯一匹配的文本片段。"""
     denied = {"status": "denied", "message": "未获得本次用户确认；没有执行写入。"}
     if not callable(approve):
         return denied
@@ -231,8 +232,8 @@ def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root
                 with target.open("xb") as stream:
                     stream.write(content)
             else:
-                # Prepare beside the target, then replace atomically only if the
-                # approved file still matches. This isn't a filesystem CAS.
+                # 在目标文件旁准备临时文件，确认原文件仍与审批时一致后再原子替换。
+                # 检查和替换这两步并非文件系统级的原子比较并交换操作。
                 staged = None
                 try:
                     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".agent-edit-", delete=False) as stream:
@@ -269,7 +270,7 @@ def _test_location(root, secret):
 
 
 def _test_manifest(workspace):
-    """Fingerprint project sources/tests (not dependencies or runtime data)."""
+    """计算项目源码和测试文件的指纹，排除依赖及运行时数据。"""
     pending = [workspace]
     manifest = {}
     entries, scanned = 0, 0
@@ -335,13 +336,13 @@ def _wait_for_tests(process, capture):
             return process.wait(timeout=min(0.1, remaining)), None
         except subprocess.TimeoutExpired:
             pass
-    # Constraints apply to the direct runner, not arbitrary processes tests spawn.
+    # 这些限制只适用于直接启动的测试进程，无法约束测试自行启动的其他进程。
     process.kill()
     return process.wait(timeout=5), stopped
 
 
 def run_project_tests(*, approve=None, secret='', root=PROJECT_ROOT):
-    """Run the existing local unittest suite once, only after explicit approval."""
+    """获得明确批准后，运行一次现有的本地 unittest 测试套件。"""
     denied = {"status": "denied", "message": "未获得本次用户确认；没有运行测试。"}
     if not callable(approve):
         return denied
@@ -362,8 +363,8 @@ def run_project_tests(*, approve=None, secret='', root=PROJECT_ROOT):
 
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     try:
-        # An anonymous/auto-deleted file avoids buffering unbounded process output
-        # in memory. The parent polls its size and reads only a bounded prefix.
+        # 使用匿名或自动删除的临时文件，避免进程输出无限占用内存。
+        # 父进程定期检查文件大小，只读取限定长度的开头部分。
         with tempfile.TemporaryFile(mode="w+b") as capture:
             process = subprocess.Popen(command, cwd=str(workspace), env=env, shell=False, stdin=subprocess.DEVNULL,
                                        stdout=capture, stderr=subprocess.STDOUT)
@@ -380,7 +381,7 @@ def run_project_tests(*, approve=None, secret='', root=PROJECT_ROOT):
 
     truncated = len(data) > _MAX_CAPTURE_BYTES or stopped == "output_limit"
     if len(data) > _MAX_CAPTURE_BYTES:
-        # Do not expose a partial line that might contain part of a credential.
+        # 截断的行可能包含部分凭据，不予显示。
         data = data[:_MAX_CAPTURE_BYTES]
         data = data[:data.rfind(b"\n") + 1]
     output = clean_output(data.decode("utf-8", errors="replace"), secret, _MAX_CAPTURE_BYTES * 4)

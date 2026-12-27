@@ -1,4 +1,4 @@
-"""Parse VLR.gg tournament player stats from its HTML table."""
+"""从 VLR.gg 的赛事 HTML 表格解析选手统计数据。"""
 
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
@@ -20,7 +20,7 @@ def parse_stats(html):
     player_header, agent_header = header_cells[:2]
     if "mod-player" not in player_header.get("class", []) and _text(player_header).casefold() != "player":
         return [], []
-    # Browser-saved pages may contain the client-rendered “Agents” label.
+    # 浏览器保存的页面中可能包含客户端渲染的“Agents”标签。
     if agent_header.get("data-col") != "agents" and _text(agent_header).casefold() not in {"agent", "agents"}:
         return [], []
     stat_headers = [_text(cell) for cell in header_cells[2:]]

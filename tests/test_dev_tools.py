@@ -94,10 +94,10 @@ class EditCodeTests(WorkspaceCase):
         self.assertEqual(target.read_bytes(), b"# \xe4\xbc\x9a\xe8\xae\xae\xe8\xae\xb0\xe5\xbd\x95\n")
         request = self.approve.call_args.args[0]
         self.assertEqual(Path(request.path), target)
-        # The default policy still refuses files that are not development sources.
+        # 默认策略仍应拒绝开发源码范围之外的文件。
         with self.assertRaisesRegex(ToolError, "仅允许修改"):
             dev.edit_code("notes.md", "会议", "记录", approve=self.approve, root=self.root)
-        # Workspace edits stay limited to text files and hidden/credential paths.
+        # 工作区内只允许编辑文本文件，隐藏路径和凭据路径仍受限制。
         for path in ("photo.png", ".env", "memory/notes.md", "../outside.md"):
             with self.subTest(path=path), self.assertRaises(ToolError):
                 dev.edit_code(path, new_text="x", approve=self.approve, root=self.root, policy="workspace")

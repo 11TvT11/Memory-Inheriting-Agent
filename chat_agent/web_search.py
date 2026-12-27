@@ -1,4 +1,4 @@
-"""Search public web snippets through DeepSeek; never fetch result pages."""
+"""通过 DeepSeek 搜索公开网页摘要，不访问结果页面。"""
 
 import ipaddress
 import json
@@ -38,7 +38,7 @@ WEB_SEARCH_TOOL = {
     },
 }
 
-# Remove public URLs before checking for path-like fragments of the query.
+# 先移除公开网址，再检查查询内容中疑似本地路径的片段。
 _URL_TOKEN = re.compile(r"(?:[a-z][a-z0-9+.-]*:|(?<![\w:/]))//[^\s<>\"'`“”‘’。，、；！？]*", re.I)
 _AUTHORITY = re.compile(r"(?:\[[0-9a-f:.]+\]|[^\[\]:]+)(?::[0-9]+)?", re.I)
 _LOCAL_PATH = re.compile(
@@ -103,7 +103,7 @@ def _public_url(value):
 
 
 def _text_forms(text):
-    # Test URL-escaped material as well as the literal contents.
+    # 同时检查原文和网址转义后的内容。
     yield text
     for _ in range(2):
         decoded = unquote(text)
@@ -153,7 +153,7 @@ def _output_text(value, secret, limit):
 
 
 def _fit(value, budget):
-    # Count JSON escapes too, but never truncate a link into a different URL.
+    # 计算长度时计入 JSON 转义字符，避免截断链接而改变目标网址。
     while len(json.dumps(value, ensure_ascii=False)) - 2 > budget:
         value = value[:-1]
     return value
@@ -197,7 +197,7 @@ def _format_results(data, count, secret):
 
 
 def web_search(api_key, query, count=DEFAULT_COUNT):
-    """Return a short result dict or raise ToolError without raw service details."""
+    """返回简短的结果字典，或抛出不含原始服务细节的 ToolError。"""
     if not isinstance(api_key, str) or not re.fullmatch(r"[!-~]{1,1024}", api_key):
         raise ToolError("搜索需要有效的 DeepSeek API 密钥。")
     if type(count) is not int or not 1 <= count <= MAX_COUNT:

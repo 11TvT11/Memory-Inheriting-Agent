@@ -367,7 +367,7 @@ button:disabled { cursor: not-allowed; }
   .tool-log-item--running .tool-log-mark { animation: none; opacity: .8; }
 }
 .tool-log-detail { flex-basis: 100%; color: var(--danger); line-height: 1.5; overflow-wrap: anywhere; }
-.tool-log-item--skipped .tool-log-detail { color: var(--muted); }
+.tool-log-item--done .tool-log-detail, .tool-log-item--skipped .tool-log-detail { color: var(--muted); }
 
 .composer-area { flex: none; padding: .35rem 1rem max(.75rem, env(safe-area-inset-bottom)); background: var(--page); }
 .composer { padding-inline: 0; }
@@ -502,4 +502,23 @@ button:disabled { cursor: not-allowed; }
   .compose-help { display: none; }
   .compose-box { gap: .35rem; }
   .send-button { width: 2.75rem; height: 2.75rem; }
+}
+
+.context-meter { margin: 0 .25rem .5rem; font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.context-row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.context-row strong { color: var(--ink); font-weight: 600; }
+.context-row progress { flex: 1 1 3rem; width: 3rem; height: .38rem; border: 0; border-radius: 1rem; overflow: hidden; accent-color: var(--accent); background: var(--line); }
+.context-row progress::-webkit-progress-bar { background: var(--line); }
+.context-row progress::-webkit-progress-value { background: var(--accent); border-radius: 1rem; }
+#context-bar.high::-webkit-progress-value { background: #ad641a; }
+#context-work { margin-top: .35rem; color: var(--accent-strong); }
+#run-stats { margin-top: .4rem; padding-top: .4rem; border-top: 1px solid var(--line); gap: .2rem .85rem; }
+#run-stats > span { white-space: nowrap; }
+#stats-phase { color: var(--accent-strong); font-weight: 600; }
+#context-progress::-webkit-progress-value { background: #298475; }
+#stop-task { font-size: inherit; color: var(--danger); padding: 0; }
+@media (max-width: 480px) {
+  .context-row { gap: .35rem; font-size: .71rem; }
+  #context-bar { flex-basis: 100%; order: 3; }
+  #context-count { margin-left: auto; }
 }

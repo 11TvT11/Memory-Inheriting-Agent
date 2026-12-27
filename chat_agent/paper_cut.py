@@ -1,4 +1,4 @@
-"""Approval-gated paper-cut runner. Path and process limits are not an OS sandbox."""
+"""需审批的剪纸视频执行器。路径和进程限制无法提供操作系统级沙盒隔离。"""
 
 import hashlib
 import hmac
@@ -55,7 +55,7 @@ LIMITS = {"preflight": 120, "demo_input": 40, "build": 480, "geometry": 60,
           "check": 180, "render": 1800, "ffprobe": 180}
 RENDER_ARGS = ("render", ".", "--experimental-fast-capture=false", "--workers", "2", "--fps", "30",
                "--quality", "looks", "--strict", "--no-best-effort", "--output", "paper-cut.mp4")
-# Python isolated mode drops the script directory; only add the frozen template or demo directory.
+# Python 隔离模式会排除脚本目录，只重新加入已固定的模板或示例目录。
 PYTHON_ENTRY = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')"
 NOTICE = "本地执行并非操作系统沙箱：获准的模板、运行时和浏览器代码以当前用户权限运行。"
 
@@ -74,11 +74,11 @@ PAPER_CUT_TOOL = _tool("run_paper_cut", (
 
 
 class _Blocked(ToolError):
-    """Operational blocker (not an invalid tool call)."""
+    """运行条件不满足，工具调用本身仍然有效。"""
 
 
 def _state(info):
-    # Windows fstat reports a different ctime than lstat on some NTFS files.
+    # 在 Windows 的部分 NTFS 文件上，fstat 与 lstat 返回的 ctime 不同。
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
             info.st_mtime_ns, None if os.name == "nt" else info.st_ctime_ns,
             getattr(info, "st_file_attributes", 0))
@@ -147,7 +147,7 @@ def _json(data):
 
 
 def _transfer(source, limit, target=None, *, expected=None):
-    """Hash or copy exactly one regular bounded file; never overwrite a destination."""
+    """计算单个普通文件的哈希值或复制该文件，限制大小且禁止覆盖目标。"""
     with _open_file(source, limit, expected=expected) as (reader, info):
         digest = hashlib.sha256()
         remaining = info.st_size
@@ -179,11 +179,11 @@ def _checked_path(root, relative, secret):
 
 
 def _stage_resource(source, target, limit):
-    """Copy one app-shipped runtime file (for example gsap.min.js).
+    """复制应用自带的单个运行时文件，例如 gsap.min.js。
 
-    Package managers and updaters may hardlink these files, so the strict
-    user-content rule (a single link only) cannot apply to them. The source is a
-    fixed path resolved by _resources(), not a value taken from the brief.
+    包管理器或更新程序可能为这些文件创建硬链接，
+    因此不能沿用用户文件只能有一个链接的严格限制。
+    源路径固定，由 _resources() 解析，不从制作清单中读取。
     """
     source = Path(source)
     info = source.lstat()
@@ -248,8 +248,8 @@ def _brief_inputs(path, secret, base=None):
                                           for k, n in shots.items()):
         raise ToolError("镜头帧数超出范围或包含未知镜头。")
     defaults.update(shots)
-    # At most seven different people can be first without ties, but ties may make every
-    # selected player a highlight. Compute the same title predicate after basic shape checks.
+    # 无并列时最多有七名不同的第一名，并列时所有入选选手都可能获得高光标记。
+    # 完成基本结构校验后，按相同条件判断是否显示称号。
     if not all(isinstance(p.get("vals"), list) and len(p["vals"]) == 6 and
                all(type(v) in (int, float) and 0 <= v <= 10**9 for v in p["vals"]) for p in players):
         raise ToolError("每位选手须提供范围内的六项 JSON 数字。")
@@ -280,7 +280,7 @@ def _brief_inputs(path, secret, base=None):
         asset(d["audio"], MEDIA_AUDIO)
     if sum(state[4] for _, _, state in assets.values()) > MAX_INPUT:
         raise ToolError("素材总大小超过 512 MiB，请缩小本次输入。")
-    # Reject distinct names pointing to the same path on case-insensitive filesystems.
+    # 在不区分大小写的文件系统上，拒绝指向同一路径的不同名称。
     if len({name.casefold() for name in assets}) != len(assets):
         raise ToolError("素材路径存在仅大小写不同的名称。")
     return brief_data, assets, d["audio"] is not None, frames
@@ -301,7 +301,7 @@ def _stage_brief(path, validated, target, secret, base=None):
 
 
 def _skill_root(root):
-    """Templates ship with the app; a workspace may not contain skills/paper-cut."""
+    """模板随应用分发，会话工作区内可能没有 skills/paper-cut。"""
     return root if (root / SKILL / "template").is_dir() else PROJECT_ROOT
 
 
@@ -404,7 +404,7 @@ def _pinned_cli(package):
 
 
 def _which(name):
-    """A PATH executable, so a real ffmpeg wins over a bundled stub."""
+    """从 PATH 查找可执行文件，让真正的 ffmpeg 优先于随包提供的占位程序。"""
     found = shutil.which(name)
     return Path(found) if found else None
 
@@ -422,7 +422,7 @@ def _resources():
     gsap = _first_file([_abs_setting("PAPER_CUT_GSAP"), dsh / "profiles/desktop/node_modules/dsh-hyperframes/skills/talking-head-recut/assets/vendor/gsap.min.js"])
     ffmpeg = _first_file([_abs_setting("PAPER_CUT_FFMPEG"), _abs_setting("HYPERFRAMES_FFMPEG_PATH"),
                           _which(f"ffmpeg{ext}"), *(p / f"ffmpeg{ext}" for p in compositors)], executable=True)
-    # The upstream Python template calls the literal command 'ffprobe'.
+    # 上游 Python 模板直接使用命令名 ffprobe。
     ffprobe = _first_file([_abs_setting("PAPER_CUT_FFPROBE"), _abs_setting("HYPERFRAMES_FFPROBE_PATH"),
                            _which(f"ffprobe{ext}"), *(p / f"ffprobe{ext}" for p in compositors)],
                           executable=True, basename=f"ffprobe{ext}")
@@ -459,7 +459,7 @@ def _env(resources, scratch, *, render=False):
     if resources.get("fonts"):
         env["PAPER_FONT_DIR"] = str(resources["fonts"])
     if render:
-        # Do not consume the user's .hyperframes config or cached authentication state.
+        # 不读取用户的 .hyperframes 配置或缓存的认证信息。
         local_home = scratch / "home"
         local_home.mkdir(exist_ok=True)
         env.update({"HOME": str(local_home), "USERPROFILE": str(local_home), "LOCALAPPDATA": str(local_home),
@@ -474,11 +474,11 @@ def _stage_error(stage, message):
 
 
 def _create_dir(target, timeout=10.0, *, ignore_existing=False):
-    """Create one directory, but never wait on the filesystem forever.
+    """创建单个目录，并限制等待文件系统响应的时间。
 
-    Security software, backup agents or cloud-sync clients can hold a create call
-    in a watched folder indefinitely; an unbounded hang looks exactly like a crash
-    and leaves the conversation stuck with no error.
+    安全软件、备份程序或云同步客户端可能持续阻塞
+    受监控文件夹内的目录创建操作。若不设置超时，
+    会话可能一直卡住且没有报错，看起来就像程序崩溃。
     """
     target = Path(target)
     outcome = {}
@@ -516,7 +516,7 @@ def _scratch_dir(root, prefix, timeout=10.0):
 
 
 def _remove_tree(path, timeout=30.0):
-    """Remove scratch output without letting a stuck delete block the turn."""
+    """清理临时产物，避免删除操作卡住时阻塞本轮对话。"""
     def remove():
         shutil.rmtree(path, ignore_errors=True)
 
@@ -537,10 +537,10 @@ def _scratch(root, prefix):
 
 
 def _scratch_base():
-    """Scratch copies live in the OS temp folder, not next to the user's assets.
+    """临时副本存放在系统临时目录，与用户素材分开。
 
-    A workspace can forbid directory creation (security software, sync clients),
-    which would otherwise block preflight before it even reads the template.
+    安全软件或同步客户端可能禁止在工作区创建目录，
+    导致预检尚未读取模板就被阻塞。
     """
     return Path(tempfile.gettempdir())
 
@@ -568,7 +568,7 @@ def _stop(process):
 
 
 def _run(stage, argv, cwd, env, scratch, secret):
-    """Time/output limits and bounded reads from a regular temporary log, not pipes."""
+    """限制运行时间和输出量，从普通临时日志文件中限量读取，避免使用管道。"""
     log.info("阶段 %s 启动：%s（上限 %ss，cwd %s）", stage, Path(str(argv[0])).name,
              LIMITS[stage], Path(str(cwd)).name)
     started = time.monotonic()
@@ -672,8 +672,8 @@ def _signed_record(path, record, secret, kind, *, create_key=True):
 
 
 def _local_key(base, *, create):
-    # Standalone callers with no app secret share this key only within their own local workspace.
-    # Hidden from generic model-facing file tools; not a security boundary against the OS user.
+    # 未提供应用密钥的独立调用方只在各自的本地工作区内共享此密钥。
+    # 面向模型的通用文件工具看不到该密钥，但它无法防范操作系统用户。
     key_path = base / ".paper-cut-signing-key"
     if create and not os.path.lexists(key_path):
         try:
@@ -701,11 +701,11 @@ def _load_record(path, limit, secret, kind):
 
 
 def _job_bases(root):
-    """Job folders live in the workspace, but the app folder is an allowed fallback.
+    """优先将任务目录建在工作区，必要时回退到应用目录。
 
-    A workspace can refuse directory creation (security software, sync clients,
-    read-only media), and the tool still has to finish; the project then lives in
-    the app's own outputs/paper-cut and only the final video is copied out.
+    安全软件、同步客户端或只读介质可能阻止工作区创建目录。
+    此时将工程保存在应用自身的 outputs/paper-cut 目录中，
+    只将最终视频复制到交付位置。
     """
     bases = [Path(root) / JOBS]
     app = PROJECT_ROOT / JOBS
@@ -833,7 +833,7 @@ def _missing(action, resources, *, audio=False):
 
 
 def _delivery_dir(root, value, secret):
-    """Validate (not create) a workspace-relative directory for a delivered video."""
+    """校验相对于工作区的成片交付目录，不创建目录。"""
     if not isinstance(value, str) or not 1 <= len(value) <= 420 or "\\" in value:
         raise ToolError("输出目录必须是工作区相对路径，使用 / 分隔。")
     parts = value.strip("/").split("/")
@@ -853,7 +853,7 @@ def _delivery_dir(root, value, secret):
 
 def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, approve=None,
                   secret="", root=PROJECT_ROOT):
-    """Expose one allowlisted paper-cut stage; don't accept any arbitrary commands or paths."""
+    """只开放白名单内的单个剪纸制作阶段，拒绝任意命令和路径。"""
     if not isinstance(action, str) or action not in ACTIONS:
         raise ToolError("此操作不在 paper-cut 白名单内。")
     if action in {"preflight", "build"}:
@@ -923,8 +923,8 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
                 raise _Blocked("审批后工程或运行时配置发生变化，未渲染。")
             if _existing_video(base, project, record, secret):
                 raise _Blocked("审批期间出现成片，未覆盖。")
-            # Fixed CLI runs in a fresh exact copy. This avoids overwriting existing project
-            # files even if two render approvals race, and confines CLI side products.
+            # 在全新的完整副本中运行固定命令。即使两次渲染审批同时通过，
+            # 也不会覆盖现有工程文件，并能将命令生成的附带文件限制在副本内。
             with tempfile.TemporaryDirectory(prefix="render-", dir=base) as work:
                 scratch = Path(work)
                 runner = scratch / "project"
@@ -1030,7 +1030,7 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
                 if not raw.startswith(prefix) or not raw.endswith(b";"):
                     raise _Blocked("工程中的几何数据不符合模板约定。")
                 _json(raw[len(prefix):-1])
-            _artifact_tree(project)  # Reject links before Node reads the generated assets.
+            _artifact_tree(project)  # 在 Node 读取生成的素材前拒绝链接文件。
             _run("geometry", [resources["node"], verifier], project, env, scratch, secret)
             completed = _build_record(project, validated[3], synthetic)
             marker = base / "built.json"
@@ -1048,6 +1048,6 @@ def run_paper_cut(action, *, brief=None, job_id=None, output=None, assets=None, 
             log.warning("paper-cut %s 参数或输入无效：%s", action, result["message"])
         else:
             result["message"] = "所需文件缺失、已存在或当前环境无权访问；未确认完成，不会覆盖现有文件。"
-            # The safe message hides which os call failed; the log keeps the details.
+            # 用户提示中省略失败的具体系统调用，详细信息保留在日志中。
             log.exception("paper-cut %s 遇到系统错误：%s", action, exc)
         return result

@@ -1,8 +1,8 @@
-"""Bounded, read-only access to VLR.gg's public Valorant schedule.
+"""只读访问 VLR.gg 公开的无畏契约赛程，并限制读取范围。
 
-The listing is rendered in the visitor's time zone and has no UTC timestamps.
-For a recognized fixed-offset zone, verify the offset against one match's VLR
-calendar feed before converting dates. Never trust the detail's `data-utc-ts`.
+列表按访客时区显示，不提供 UTC 时间戳。对于已识别的固定偏移时区，
+先通过一场比赛的 VLR 日历订阅数据核对偏移量，再转换日期。
+不能依赖详情页的 data-utc-ts 属性。
 """
 
 import re
@@ -28,8 +28,8 @@ _DATE = re.compile(r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([A-Za-z]+) ([0-9]{1,2}), 
 _CLOCK = re.compile(r"(1[0-2]|[1-9]):([0-5][0-9]) (AM|PM)")
 _MATCH = re.compile(r"/([1-9][0-9]{0,8})/[a-z0-9-]{1,220}")
 _EVENT = re.compile(r"/event/([1-9][0-9]{0,8})/[a-z0-9-]{1,220}(?:/[a-z0-9-]{1,100})?")
-# Some abbreviations are ambiguous, so BOTH the label and independently measured
-# offset must match. Do not extrapolate an offset in a daylight-saving zone.
+# 某些时区缩写有多种含义，因此时区标签和独立测得的偏移量都必须匹配。
+# 对于实行夏令时的地区，不可按单次测得的偏移量推算其他日期。
 _FIXED_ZONES = {"UTC": 0, "IST": 330, "ICT": 420, "CST": 480, "HKT": 480, "SGT": 480,
                 "PHT": 480, "JST": 540, "KST": 540}
 _STATUSES = {"upcoming": "upcoming", "live": "live", "ongoing": "live", "completed": "completed",
@@ -208,7 +208,7 @@ class _Reference(HTMLParser):
 
 
 def _calendar_start(ics, match_path):
-    # RFC 5545 line folding is used even in VLR's URL properties.
+    # VLR 的网址属性也会按 RFC 5545 规则折行。
     lines = re.sub(r"\r?\n[ \t]", "", ics).splitlines()
     if not lines or lines[0] != "BEGIN:VCALENDAR" or lines[-1] != "END:VCALENDAR":
         return None
@@ -277,7 +277,7 @@ def read_schedule(days=DEFAULT_DAYS, start_on=None, *, secret=""):
         except ValueError:
             raise ToolError("补查起始日期须为有效的 YYYY-MM-DD 日期。") from None
     now = _now()
-    # Keep any VLR visitor cookies local to this single call, with no redirects.
+    # VLR 访客的 Cookie 仅在本次调用内使用，禁止重定向。
     opener = build_opener(_NoRedirect(), HTTPCookieProcessor(CookieJar()))
     first = _parse_listing(_fetch(opener, _SOURCE))
     try:
@@ -300,7 +300,7 @@ def read_schedule(days=DEFAULT_DAYS, start_on=None, *, secret=""):
             raise ToolError("补查起始日期超出本次近期赛程窗口。")
         start = max(start, start_on)
     if source_tz:
-        # Across time zones the requested dates may overlap an adjacent site date.
+        # 受时差影响，请求的日期可能跨到网站显示的前一天或后一天。
         start_of_window = datetime.combine(start, time(), _BEIJING)
         end_exclusive = datetime.combine(end + timedelta(days=1), time(), _BEIJING)
         first_site_day = start_of_window.astimezone(source_tz).date()

@@ -12,7 +12,7 @@ class LogSetupTests(unittest.TestCase):
         logsetup.reset()
         directory = tempfile.TemporaryDirectory(dir=Path.cwd())
         self.addCleanup(directory.cleanup)
-        # Runs before the directory cleanup so Windows can delete the open file.
+        # 先关闭日志文件，再清理目录，确保 Windows 可以删除该文件。
         self.addCleanup(logsetup.reset)
         self.directory = Path(directory.name)
 
@@ -66,7 +66,7 @@ class LogSetupTests(unittest.TestCase):
 
         handler.queue = FullQueue()
         record = logging.LogRecord("chat_agent.test", logging.INFO, __file__, 1, "满队列", None, None)
-        handler.handle(record)  # Must return quietly instead of raising Queue.Full.
+        handler.handle(record)  # 队列已满时应静默返回，避免抛出 Queue.Full 异常。
 
 
 if __name__ == "__main__":

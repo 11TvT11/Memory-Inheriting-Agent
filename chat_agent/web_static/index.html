@@ -87,6 +87,27 @@
 
       <div class="composer-area">
         <form id="composer" class="composer" aria-label="发送消息">
+          <div id="context-meter" class="context-meter" hidden>
+            <div class="context-row">
+              <span>上下文 <strong id="context-percent"></strong></span>
+              <progress id="context-bar" aria-label="上下文使用率" max="100"></progress>
+              <span id="context-count"></span>
+              <button id="stop-task" type="button" class="text-button" hidden>停止任务</button>
+            </div>
+            <div id="context-work" class="context-row" hidden>
+              <span id="context-phase" role="status"></span>
+              <progress id="context-progress" aria-label="当前压缩进度" max="100"></progress>
+            </div>
+            <div id="run-stats" class="context-row" aria-label="本轮模型统计" hidden>
+              <span id="stats-phase">本轮</span>
+              <span>耗时 <strong id="stats-time">0.0 秒</strong></span>
+              <span>Token <strong id="stats-total">—</strong></span>
+              <span id="stats-io"></span>
+              <span>缓存命中 <strong id="stats-cache">—</strong></span>
+              <span>子 Agent <strong id="stats-child">0</strong> 次</span>
+              <span>压缩请求 <strong id="stats-compress">0</strong> 次</span>
+            </div>
+          </div>
           <p id="chat-error" class="inline-error" role="alert" hidden></p>
           <div class="compose-box">
             <label for="message-input" class="visually-hidden">消息</label>

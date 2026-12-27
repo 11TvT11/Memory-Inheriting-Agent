@@ -1,4 +1,4 @@
-"""Read an excerpt of a public web page via DeepSeek's hosted Fetch API."""
+"""通过 DeepSeek 托管的 Fetch 接口读取公开网页片段。"""
 
 import json
 import re

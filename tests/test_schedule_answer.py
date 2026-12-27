@@ -81,8 +81,8 @@ class ScheduleAnswerTests(unittest.TestCase):
                     return {"content": "先整理号角，再补查。", "tool_calls": [call("read_schedule", "supp")]}
                 emit("只有补查数据。")
                 return {"content": "只有补查数据。"}
-            # Production uses a 10M window; shrink it here so the oversized tool
-            # result must be compressed while still leaving room for an answer.
+            # 生产环境使用 1M 输入窗口。此处缩小窗口，
+            # 强制压缩超长工具结果，同时为回答保留空间。
             with patch("chat_agent.agent.INPUT_BUDGET", 11_000), \
                     patch.object(agent, "_completion", side_effect=complete), \
                     patch.object(agent, "_run_tool", side_effect=[result, VLR]):

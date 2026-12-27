@@ -1,7 +1,7 @@
-"""A minimal DeepSeek chatbot with session memory."""
+"""带会话记忆的轻量级 DeepSeek 聊天机器人。"""
 
 import logging
 
-# Library convention: keep a NullHandler so a missing configuration never
-# reaches Python's last-resort stderr handler.
+# 遵循库的日志惯例，保留 NullHandler，避免未配置日志时触发
+# Python 默认向标准错误输出的兜底处理器。
 logging.getLogger(__name__).addHandler(logging.NullHandler())

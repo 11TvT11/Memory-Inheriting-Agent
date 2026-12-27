@@ -23,8 +23,8 @@ def png(width, height):
 
 class PaperCutTests(unittest.TestCase):
     def setUp(self):
-        # Windows 3.12 TemporaryDirectory uses a restrictive ACL; create a normal
-        # unittest fixture directory for files across the tested operations.
+        # Windows 上的 Python 3.12 会为 TemporaryDirectory 设置严格的访问控制列表。
+        # 此处创建普通测试目录，让各项受测操作都能访问测试文件。
         import shutil
         import uuid
         self.root = Path.cwd() / ("paper-cut-test-" + uuid.uuid4().hex)
@@ -150,7 +150,8 @@ class PaperCutTests(unittest.TestCase):
         workspace.mkdir()
         self.addCleanup(shutil.rmtree, workspace)
         (workspace / "队伍").mkdir()
-        with patch.object(pc, "_run") as process:
+        # 用测试模板模拟应用安装目录，避免依赖本机未纳入版本控制的技能文件。
+        with patch.object(pc, "PROJECT_ROOT", self.root), patch.object(pc, "_run") as process:
             report = pc.run_paper_cut("status", root=workspace)
         self.assertEqual(report["status"], "ready", report)
         process.assert_not_called()

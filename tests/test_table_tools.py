@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from chat_agent.table_tools import TableError, extract_web_table
+from chat_agent.table_tools.calculations import compact_table, statistics
 from chat_agent.table_tools.haojiao import parse_players, parse_standings, read_tournament
 
 
@@ -22,6 +23,32 @@ VLR_HTML = """
 
 
 class TableToolTests(unittest.TestCase):
+    @patch("chat_agent.table_tools._read_html", return_value=VLR_HTML)
+    def test_calculation_uses_full_table_before_preview(self, fetch):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp, patch("chat_agent.table_tools.PROJECT_ROOT", Path(tmp)):
+            result = extract_web_table("https://www.vlr.gg/event/stats/9000", preview_rows=1, task="ACS 合计")
+        self.assertTrue(result["preview_truncated"])
+        stats, = result["full_table_stats"]
+        self.assertEqual((stats["sum"], stats["top_gap"], stats["count"]), ("414", "54", 2))
+        self.assertEqual(stats["top_two"][1]["cells"]["Player"], "=1+1")
+        self.assertIs(compact_table(result), result)
+
+    def test_filter_decimal_and_invalid_data(self):
+        rows = [["甲","有效","-0.3"], ["乙","有效","0.1"], ["丙","取消","4"]]
+        cols = ["姓名","状态","成绩"]
+        total, valid = statistics(cols, rows, "状态有效的最高成绩和分差")
+        self.assertEqual(total["sum"], "3.8")
+        self.assertEqual(valid["where"], {"状态":"有效"})
+        self.assertEqual((valid["top_gap"],valid["sum"]), ("0.4","-0.2"))
+        self.assertEqual(valid["top_two"][0]["row_number"], 2)
+        for bad in (["丁","有效","NaN"], ["戊"], ["甲","有效",True]):
+            self.assertFalse(statistics(cols, rows+[bad], "成绩合计"))
+        data = dict(columns=["姓名","成绩"],rows=[["甲",1],["甲",True]],preview_truncated=False,row_count=2)
+        reduced = compact_table(data)
+        self.assertEqual(reduced["constant_columns"], {"姓名":"甲"})
+        self.assertIs(reduced["rows"][1][0], True)
+        self.assertEqual(data["columns"], ["姓名","成绩"])
+
     @patch("chat_agent.table_tools._read_html", return_value=VLR_HTML)
     def test_extracts_data_for_the_requested_url_and_writes_full_csv(self, fetch):
         url = "https://www.vlr.gg/event/stats/9000/another-event?sort=acs"

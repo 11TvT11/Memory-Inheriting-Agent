@@ -1,4 +1,4 @@
-"""Numbered local conversations, rolling episodic summaries, and a Markdown index."""
+"""管理带编号的本地会话、滚动更新的情景摘要和 Markdown 索引。"""
 
 import errno
 import json
@@ -16,14 +16,14 @@ from typing import List, Tuple
 
 MEMORY_DIR = Path(__file__).resolve().parents[1] / "memory"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-# Effectively no turn-count cap: the 10M token budget below drives compression.
+# 轮次上限设得较高，通常由下方的 1M 输入预算触发压缩。
 RECENT_TURNS = 10_000
-# Model context window in tokens. Compression only runs when a request would
-# exceed this; local memory files are never truncated.
-INPUT_BUDGET = 10_000_000
-# Summaries are produced in small batches so each summarization call is bounded.
+# 以 token 为单位设置模型输入预算。请求预计超出预算时触发压缩，
+# 本地记忆文件始终保留完整内容。
+INPUT_BUDGET = 1_000_000
+# 分小批生成摘要，控制每次摘要请求的输入量。
 SUMMARY_BATCH_BUDGET = 18_000
-# Maximum size of the rolling episode summary kept on disk.
+# 磁盘中滚动情景摘要的大小上限。
 EPISODE_LIMIT_TOKENS = 200_000
 SESSION_ID = re.compile(r"[0-9]{1,12}")
 MAX_SESSION_ID = 999_999_999_999
@@ -39,12 +39,60 @@ SECRET = re.compile(r"\b(?:sk-[\w-]{12,}|Bearer\s+[\w.-]{12,})|-----BEGIN [^-]*P
 
 
 class MemoryError(Exception):
-    """A local session or memory operation could not be completed."""
+    """本地会话或记忆操作未能完成。"""
+
+
+class SessionBusy(MemoryError):
+    """另一写入方尝试修改正在处理的会话。"""
 
 
 def estimate_tokens(text):
-    """Conservative heuristic for Chinese, ASCII text, and JSON; not a tokenizer."""
+    """按保守规则估算中文、ASCII 文本和 JSON 的 token 数量，不进行精确分词。"""
     return sum((len(part) + 2) // 3 if part.isascii() else 1 for part in TOKEN_PART.findall(text))
+
+
+def history_view(content, ref):
+    """仅精简已归档且可回查的结果，旧会话读取时也可使用，不修改原始文件。"""
+    if not isinstance(ref, str) or not re.fullmatch(r"r[0-9]{1,12}_[0-9a-f]{32}", ref):
+        return content
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return content
+    if not isinstance(data, dict) or data.get("result_id") != ref or data.get("history_only"):
+        return content
+    if data.get("mode") != "direct" and estimate_tokens(content) <= 600:
+        return content
+    # 只保留有界的定位信息和结论。工具调用及最终回答仍由原来的对话协议承载。
+    short = {"result_id": ref, "history_only": True, "mode": data.get("mode")}
+    metadata = data.get("metadata") if data.get("mode") != "direct" else data
+    if isinstance(metadata, dict):
+        for key in ("status", "ok", "returncode", "job_id", "path", "csv_path", "source_url",
+                    "requested_url", "title", "row_count", "preview_truncated", "truncated", "partial"):
+            if key in metadata and len(str(metadata[key])) <= 200:
+                short[key] = metadata[key]
+    if isinstance(data.get("analysis"), dict):
+        analysis = data["analysis"]
+        short["summary"] = str(analysis.get("summary", ""))[:200]
+        short["complete"] = analysis.get("complete") is True
+    if data.get("error"):
+        short["error"] = str(data["error"])[:160]
+    if isinstance(data.get("columns"), list) and isinstance(data.get("rows"), list):
+        short["table"] = True
+        if len(str(data["columns"])) <= 240:
+            short["columns"] = data["columns"]
+        # 保留已计算的排名证据，避免追问冠亚军时逐页重读整张表。
+        stats = data.get("full_table_stats")
+        if isinstance(stats, list):
+            ranks = [{k: item[k] for k in ("column","where","top_two","top_gap") if k in item}
+                     for item in stats[:2] if isinstance(item, dict)]
+            while ranks and estimate_tokens(json.dumps(ranks, ensure_ascii=False)) > 600:
+                ranks.pop(0)
+            if ranks:
+                short["ranking"] = ranks
+    short["recall"] = "细节按编号回查"
+    result = json.dumps(short, ensure_ascii=False)
+    return result if estimate_tokens(result) < estimate_tokens(content) else content
 
 
 def _atomic_write(path, text, *, replace=True):
@@ -56,10 +104,10 @@ def _atomic_write(path, text, *, replace=True):
         if replace:
             os.replace(tmp, path)
         elif os.name == "nt":
-            # On Windows rename fails if the destination already exists.
+            # 在 Windows 上，目标已存在时重命名会失败。
             os.rename(tmp, path)
         else:
-            # Publish an immutable turn atomically without overwriting a parallel writer.
+            # 以原子方式保存不可变的对话轮次，避免覆盖其他进程并发写入的内容。
             os.link(tmp, path)
     finally:
         if tmp is not None and tmp.exists():
@@ -74,7 +122,7 @@ def _goal_info(text):
 
 
 def format_goal(args, api_key=""):
-    """Validate the tool's replacement snapshot before committing it to disk."""
+    """写入磁盘前，校验工具提供的完整替换快照。"""
     if not isinstance(args, dict) or not args.keys() <= {"goal", "status", *GOAL_FIELDS}:
         raise MemoryError("目标记忆参数无效。")
     goal = args.get("goal")
@@ -125,7 +173,7 @@ def _local_entry(path, mode, *, optional=False):
 
 
 def _clean_title(title):
-    """Session names travel into INDEX.md and the UI; keep them single-line and bounded."""
+    """会话名称会写入 INDEX.md 并在界面中显示，因此限制为单行并控制长度。"""
     if not isinstance(title, str):
         raise MemoryError("会话名称必须是文本。")
     title = title.strip()
@@ -135,7 +183,7 @@ def _clean_title(title):
 
 
 def _normalize_workspace(value):
-    """Workspace roots are absolute directories; the callers verify existence."""
+    """工作区根目录使用绝对路径，由调用方确认目录是否存在。"""
     if value is None:
         return str(PROJECT_ROOT)
     if not isinstance(value, str) or not value.strip() or len(value) > 2048:
@@ -153,12 +201,12 @@ class MemoryStore:
         self.trash = self.root / "trash"
 
     @contextmanager
-    def _mutation(self):
+    def _mutation(self, *, turn_id=None):
         self.root.mkdir(parents=True, exist_ok=True)
         _local_entry(self.root, stat.S_ISDIR)
-        lock = self.root / ".session-lock"
+        lock = self.root / (f".turn-{turn_id}.lock" if turn_id else ".session-lock")
         _local_entry(lock, stat.S_ISREG, optional=True)
-        # OS-managed lock is released on process exit; never remove the lock file.
+        # 进程退出后操作系统会释放锁，切勿删除锁文件。
         with lock.open("a+b") as stream:
             if os.name == "nt":
                 import msvcrt
@@ -183,6 +231,8 @@ class MemoryStore:
                     acquire()
                     break
                 except OSError as exc:
+                    if turn_id:
+                        raise SessionBusy("该会话正在处理另一轮请求，或无法取得会话锁。") from None
                     if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK} or monotonic() >= deadline:
                         raise MemoryError("无法取得本地会话写入锁，请稍后重试。") from None
                     sleep(.04)
@@ -324,9 +374,9 @@ class MemoryStore:
 
     def delete_session(self, session_id):
         try:
-            with self._mutation():
+            with self.open_session(session_id).turn_lock(), self._mutation():
                 source = self.open_session(session_id)
-                # Preserve the allocation watermark even for sessions created by older versions.
+                # 保留已分配的最大会话编号，兼容旧版本创建的会话。
                 last = self._high_water()
                 _atomic_write(self.root / ".last-session-id", f"{last:02d}\n")
                 self.trash.mkdir(exist_ok=True)
@@ -357,7 +407,7 @@ class MemoryStore:
     def update_session(self, session_id, *, title=None, workspace=None):
         title = _clean_title(title) if title is not None else None
         workspace = _normalize_workspace(workspace) if workspace is not None else None
-        with self._mutation():
+        with self.open_session(session_id).turn_lock(), self._mutation():
             session = self.open_session(session_id)
             info = self._session_info(session.path)
             metadata = {"title": info.get("title", ""), "workspace": info.get("workspace", str(PROJECT_ROOT))}
@@ -393,8 +443,15 @@ class MemorySession:
         self.episodes = self.path / "episodes"
         self.goal_file = self.path / "goal.md"
 
+    @contextmanager
+    def turn_lock(self):
+        """让命令行和网页端对同一会话的操作串行执行，期间无需一直持有全局写锁。"""
+        self.store.open_session(self.id)
+        with self.store._mutation(turn_id=self.id):
+            yield
+
     def info(self):
-        """Current metadata (title, workspace, branch origin) for this session."""
+        """获取当前会话的元数据，包括标题、工作区和分支来源。"""
         self.store.open_session(self.id)
         return self.store._session_info(self.path)
 
@@ -421,13 +478,20 @@ class MemorySession:
                         isinstance(message, dict) for message in messages
                     ) or messages[0].get("role") != "user" or messages[-1].get("role") != "assistant":
                         raise ValueError("invalid turn archive")
+                    # 原始轮次供界面和回查使用，模型及摘要器只接收精简内容和标准协议字段。
+                    for i, item in enumerate(messages):
+                        if item.get("role") == "tool" and "model_content" in item:
+                            if not isinstance(item["model_content"], str):
+                                raise ValueError
+                            messages[i] = {"role": "tool", "tool_call_id": item["tool_call_id"],
+                                           "content": history_view(item["model_content"], item.get("result_id"))}
                     turns.append((number, messages))
             return Snapshot(goal if goal.strip() != DEFAULT_GOAL.strip() else "", summary, end, turns)
         except (OSError, ValueError, UnicodeError):
             raise MemoryError("无法读取本地记忆：请检查会话文件是否完整。") from None
 
     def save_turn(self, expected_last, messages, goal=None):
-        """Save a finished turn before applying the optional goal snapshot."""
+        """先保存已完成的对话轮次，再应用可选的目标快照。"""
         try:
             with self.store._mutation():
                 return self._save_turn_locked(expected_last, messages, goal)
@@ -459,15 +523,18 @@ class MemorySession:
             warnings.append("已保存本轮对话，但总记忆索引未能刷新。")
         return changed, warnings
 
-    def compact(self, snapshot, count, summarize):
-        """Summarize whole turns in batches; each successful batch is atomic."""
+    def compact(self, snapshot, count, summarize, progress=None, batch_budget=SUMMARY_BATCH_BUDGET):
+        """按完整对话轮次分批生成摘要，每批成功后原子提交。"""
         pending = snapshot.turns[:count]
         summary = snapshot.summary
+        processed = 0
         while pending:
+            if progress:
+                progress(processed, count)
             batch, cost = [], 0
             for number, messages in pending:
                 size = estimate_tokens(json.dumps(messages, ensure_ascii=False))
-                if batch and cost + size > SUMMARY_BATCH_BUDGET:
+                if batch and cost + size > batch_budget:
                     break
                 batch.append((number, messages))
                 cost += size
@@ -477,13 +544,18 @@ class MemorySession:
                 raise MemoryError("情景摘要无效或过长，未替换对话原文。")
             try:
                 with self.store._mutation():
-                    latest = self.snapshot()
-                    if latest.compacted_through != start - 1:
+                    # 这里只核对摘要边界，避免每提交一批就重读所有未压缩的对话。
+                    self.store.open_session(self.id)
+                    latest = max((bounds[1] for bounds, _ in self._files(self.episodes, EPISODE_FILE)), default=0)
+                    if latest != start - 1:
                         raise MemoryError("会话情景记忆已在其他窗口更新，请重试；原文仍留在本地。")
                     self.episodes.mkdir(exist_ok=True)
                     _atomic_write(self.episodes / f"{start:08}-{end:08}.md", summary.strip() + "\n")
                     self.store._write_index()
             except (OSError, UnicodeError):
                 raise MemoryError("无法更新情景记忆或索引；对话原文仍留在本地。") from None
+            processed += len(batch)
             pending = pending[len(batch):]
+        if progress:
+            progress(processed, count)
         return self.snapshot()

@@ -1,4 +1,4 @@
-"""Read recent entries from Haojiao's rendered, public match calendar."""
+"""从号角公开比赛日历渲染后的页面读取近期赛程。"""
 
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -76,7 +76,7 @@ def read_haojiao_schedule(api_key, days=5):
     if not matches:
         raise ToolError("读到了号角日历，但未能核实所请求日期的未完赛条目；这不代表没有比赛。")
     if len(matches) > MAX_ROWS:
-        # Round-robin across days. Actual source row counts remain visible.
+        # 按日期轮流选取预览行，同时保留来源中的实际行数。
         buckets = {day: [row for row in matches if row["date"] == day] for day in covered}
         for bucket in buckets.values():
             bucket.sort(key=lambda row: "待定" in row["teams"])

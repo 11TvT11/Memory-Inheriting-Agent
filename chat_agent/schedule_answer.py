@@ -1,4 +1,4 @@
-"""Assemble a supplemental schedule from the archived tool results, not model prose."""
+"""根据归档的工具结果汇总补查赛程，避免依赖模型生成的描述。"""
 
 import json
 import re
@@ -13,7 +13,7 @@ VLR_SOURCE = "https://www.vlr.gg/matches"
 
 
 def _evidence(turn):
-    """Read the sequence of schedule calls paired with their own tool results."""
+    """按调用顺序读取赛程查询，并与各自的工具结果配对。"""
     calls = {}
     for message in turn:
         if not isinstance(message, dict):
@@ -70,10 +70,10 @@ def _section(title, url, timezone, rows):
 
 
 def supplemental_schedule_answer(turn):
-    """Return a stable source-separated answer for Haojiao then VLR supplementation.
+    """先列出号角结果，再按来源列出 VLR 补查结果，确保输出格式稳定。
 
-    Ordinary answers, a single source, and source comparisons not filling a gap
-    remain model-written. All evidence comes from this turn, never its summary.
+    普通问题、单一来源查询和无需补缺的来源对比仍由模型回答。
+    所有证据均取自本轮原始记录，不使用摘要。
     """
     primary_rows, supplemental_rows, missing = set(), set(), set()
     primary_count = 0
