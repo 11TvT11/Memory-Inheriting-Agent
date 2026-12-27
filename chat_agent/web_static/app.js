@@ -531,7 +531,19 @@
   let newUsage = null;
   const stopTask = byId('stop-task');
 
+  function showSessionTotals(totals) {
+    const line = byId('session-totals');
+    line.hidden = !totals?.runs;
+    if (line.hidden) return;
+    const tokens = (totals.input_tokens + totals.output_tokens).toLocaleString('zh-CN');
+    const partial = totals.measured < totals.requests ? '（部分）' : '';
+    const seconds = (totals.elapsed_ms / 1000).toFixed(1);
+    line.textContent = '会话累计 · ' + totals.runs + ' 轮 · ' + tokens + ' token' + partial +
+      ' · ' + seconds + ' 秒 · 子 Agent ' + totals.child_calls + ' 次 · 压缩请求 ' + totals.compression_calls + ' 次';
+  }
+
   function showStats(info) {
+    if (info.session_totals) showSessionTotals(info.session_totals);
     const fmt = n => n.toLocaleString('zh-CN');
     const labels = {main: '主模型', compression: '压缩中', child: '子 Agent'};
     byId('run-stats').hidden = false;
@@ -602,6 +614,7 @@
   });
 
   function setConversation(data) {
+    showSessionTotals(data?.session_totals);
     byId('run-stats').hidden = true;
     showContext(data?.context || (currentId() ? newUsage : null));
     newUsage = null;

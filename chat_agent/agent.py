@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 if __package__:
     from .run_stats import RunStats
+    from .session_stats import SessionStats
     from .tool_results import ResultStore
     from .result_router import ResultRouter
     from .task_run import TaskRun
@@ -24,6 +25,7 @@ if __package__:
     from .tool_registry import REGISTRY, ToolContext, verified_answer
 else:
     from run_stats import RunStats
+    from session_stats import SessionStats
     from tool_results import ResultStore
     from result_router import ResultRouter
     from task_run import TaskRun
@@ -124,9 +126,14 @@ class ChatAgent:
         with self._session.turn_lock() if self._session is not None else nullcontext():
             self.workspace = self._resolve_workspace(self._workspace_override, self._session)
             stats = RunStats(on_stats)
+            stats.session = SessionStats(self._session, self._model)
+            completed = False
             try:
-                return self._reply(text, on_chunk, on_notice, on_approve, on_tool, on_context, stats)
+                answer = self._reply(text, on_chunk, on_notice, on_approve, on_tool, on_context, stats)
+                completed = True
+                return answer
             finally:
+                stats.session.save(stats, completed)
                 stats.report("end", False)
 
     def _reply(self, text, on_chunk, on_notice, on_approve, on_tool, on_context, stats):
@@ -150,9 +157,11 @@ class ChatAgent:
         self._result_store.begin(snapshot.last_turn + 1 if snapshot else 0)
         if snapshot:
             recent = [m for _, turn in snapshot.turns[-6:] for m in turn]
-            working.notes = self._result_store.table_evidence(recent, text)
+            working.retrieved = self._result_store.table_evidence(recent, text)
+            if not working.retrieved and budget >= 12000:
+                working.retrieved = self._result_store.archived_evidence(snapshot.compacted_through, text)
         router = ResultRouter(self._result_store, REGISTRY, stats.measure("child", self._completion), self._check_cancelled,
-                              text, budget, on_notice)
+                              text, budget, on_notice, stats)
         goal = None
         tools = [*BASE_TOOLS, GOAL_TOOL] if snapshot is not None else BASE_TOOLS
         seen_ids = set()

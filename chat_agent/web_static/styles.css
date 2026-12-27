@@ -515,6 +515,7 @@ button:disabled { cursor: not-allowed; }
 #run-stats { margin-top: .4rem; padding-top: .4rem; border-top: 1px solid var(--line); gap: .2rem .85rem; }
 #run-stats > span { white-space: nowrap; }
 #stats-phase { color: var(--accent-strong); font-weight: 600; }
+#session-totals { margin-top: .3rem; line-height: 1.5; }
 #context-progress::-webkit-progress-value { background: #298475; }
 #stop-task { font-size: inherit; color: var(--danger); padding: 0; }
 @media (max-width: 480px) {

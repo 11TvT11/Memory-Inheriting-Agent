@@ -5,6 +5,7 @@ from time import monotonic
 class RunStats:
     def __init__(self, notify):
         self.notify = notify
+        self.session = None
         self.start = monotonic()
         self.data = dict(requests=0, child_calls=0, compression_calls=0, measured=0,
                          input_tokens=0, output_tokens=0, cached_tokens=0, cache_input=0)
@@ -12,6 +13,7 @@ class RunStats:
     def report(self, kind, active):
         if self.notify:
             self.notify(dict(self.data, category=kind, active=active,
+                             session_totals=self.session.totals() if kind == "end" and self.session else None,
                              elapsed_ms=round((monotonic()-self.start)*1000)))
 
     def measure(self, kind, complete):
@@ -21,7 +23,7 @@ class RunStats:
                 self.data[kind + "_calls"] += 1
             self.report(kind, True)
             try:
-                reply = complete(*args, **kwargs)
+                reply = complete(*args, **kwargs).copy()
                 usage = reply.pop("usage", None)
                 if isinstance(usage, dict):
                     inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")

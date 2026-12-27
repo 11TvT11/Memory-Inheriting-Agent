@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from .agent import DEFAULT_MODEL, ChatAgent, ChatError, context_usage
 from .memory import TURN_FILE, MemoryError, MemoryStore, SessionBusy
 from .safe_tools import PROJECT_ROOT
+from .session_stats import SessionStats
 from .tool_registry import verified_answer
 from . import logsetup, tool_activity
 
@@ -199,6 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ChatError, MemoryError):
             usage = None
         return {"session": self._session_info(session), "messages": messages,
+                "session_totals": SessionStats(session, self.server.model).totals(),
                 "history_truncated": truncated, "context": usage}
 
     def do_GET(self):

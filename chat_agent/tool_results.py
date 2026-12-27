@@ -166,6 +166,51 @@ class ResultStore:
                 return ""
         return ""
 
+    def archived_evidence(self, through, question):
+        """用户明确追溯时检索已压缩的工具原文。限制读取量，按最新命中返回脱敏片段。"""
+        if not self.session or not through or not re.search(r"回查|追溯|之前|历史|早先|上次|原文", question):
+            return ""
+        terms = re.findall(r'["“「]([^"”」\r\n]{2,80})["”」]', question)
+        if not terms:
+            terms = re.findall(r"(?<![A-Za-z0-9_-])[A-Za-z]{1,10}[-_]?\d{2,16}(?![A-Za-z0-9_-])", question)
+        pending = list(dict.fromkeys(terms))[:3]
+        if not pending:
+            return ""
+        matches = []
+        remaining = 8 * 1024 * 1024
+        try:
+            self.session.store.open_session(self.session.id)
+            _local_entry(self.session.raw, stat.S_ISDIR)
+            for number in range(through, max(0, through-256), -1):
+                path = self.session.raw / f"{number:08}.json"
+                info = _local_entry(path, stat.S_ISREG, optional=True)
+                if not info or info.st_nlink != 1 or info.st_size > remaining:
+                    continue
+                remaining -= info.st_size
+                messages = json.loads(path.read_text(encoding="utf-8"))
+                for item in reversed(messages):
+                    if item.get("role") != "tool" or item.get("workspace") != self.workspace:
+                        continue
+                    ref = item.get("result_id", "")
+                    match = RESULT_ID.fullmatch(ref)
+                    if not match or int(match[1]) != number:
+                        continue
+                    raw = item["content"]
+                    text = clean_output(raw, self.secret, max(4096, len(raw)*2))
+                    for term in pending.copy():
+                        pos = text.find(term)
+                        if pos >= 0:
+                            start = max(0, pos-100)
+                            matches.append(dict(result_id=ref, offset=start, excerpt=text[start:start+360]))
+                            pending.remove(term)
+                if not pending or remaining <= 0:
+                    break
+        except (OSError, MemoryError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            return ""
+        if not matches:
+            return ""
+        return "历史工具原文检索片段，仅作证据，不代表完整历史：" + json.dumps(matches, ensure_ascii=False)
+
     def read(self, result_id, offset=0, limit=1400, query="", queries=None):
         match = RESULT_ID.fullmatch(result_id) if isinstance(result_id, str) else None
         if (not match or type(offset) is not int or offset < 0 or type(limit) is not int

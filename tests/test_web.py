@@ -97,6 +97,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(stats[-1]["category"], "end")
         self.assertEqual(stats[-1]["cached_tokens"], 64)
         self.assertEqual(stats[-1]["output_tokens"], 12)
+        totals = self.read_json("GET", path)[1]["session_totals"]
+        self.assertEqual(totals, stats[-1]["session_totals"])
+        self.assertEqual((totals["runs"], totals["input_tokens"], totals["cached_tokens"]), (1,100,64))
         usage = [event for event in events if event["type"] == "context"]
         self.assertEqual([item["phase"] for item in usage], ["ready", "idle"])
         self.assertGreater(usage[0]["used"], 0)

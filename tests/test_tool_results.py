@@ -8,6 +8,8 @@ from unittest.mock import patch
 from chat_agent.agent import ChatAgent, ChatError, context_usage
 from chat_agent.memory import MemoryStore
 from chat_agent.result_router import route, _parse
+from chat_agent.session_stats import SessionStats
+from chat_agent.run_stats import RunStats
 from chat_agent.web import read_transcript
 from test_agent import named_call
 
@@ -87,6 +89,66 @@ class ToolResultTests(unittest.TestCase):
         self.assertEqual(history[0]["detail"], self.events[1]["detail"])
         self.assertNotIn("独有证据", str(history))
         self.assertNotIn("独有证据", str(self.session.snapshot().turns))
+
+    def test_adaptive_route_and_model_isolation(self):
+        for i in range(4):
+            bot = ChatAgent("test-key", session=self.session, model="first")
+            def respond(messages, emit, tools, max_tokens=None):
+                if max_tokens:
+                    return summary()
+                if messages[-1]["role"] == "user":
+                    return assistant(named_call("call"+str(i),"read_web_page",url="https://example.org"))
+                view = json.loads(messages[-1]["content"])
+                if "analysis" in view:
+                    return assistant(named_call("read"+str(i), "read_tool_result", result_id=view["result_id"],
+                                                query="独有证据"))
+                return {"content":"完成"}
+            with patch("chat_agent.tool_registry.read_web_page",return_value=self.data), \
+                    patch.object(bot,"_completion",side_effect=respond) as model:
+                bot.reply("复核")
+                self.assertEqual(model.call_count,4)
+        stats = SessionStats(self.session,"first")
+        self.assertEqual(stats.direct_limit("read_web_page",5000),8000)
+        self.assertEqual(stats.direct_limit("read_local_file",5000),5000)
+        self.assertEqual(SessionStats(self.session,"second").direct_limit("read_web_page",5000),5000)
+        self.assertNotIn("独有证据",stats.path.read_text(encoding="utf8"))
+        self.assertEqual(route("read_web_page",{},5600,8000,8000),"delegate")
+        self.assertEqual(route("edit_code",{},5600,50000,8000),"extract")
+        with patch("chat_agent.tool_registry.read_web_page",return_value=self.data), \
+                patch.object(bot,"_completion",side_effect=[assistant(self.call),{"content":"好"}]) as model:
+            bot.reply("继续")
+            self.assertEqual(json.loads(model.call_args.args[0][-1]["content"])["mode"],"direct")
+        for j in range(12):
+            stats.observe("read_web_page",str(j),5600,False,0,1,False)
+        stats.save(RunStats(None),True)
+        self.assertEqual(stats.direct_limit("read_web_page",5000),5000)
+
+    def test_archived_search_is_bounded_and_workspace_scoped(self):
+        data = dict(excerpt="资料"*1200+"旧案HX0123 结果为通过 test-key")
+        with patch("chat_agent.tool_registry.read_web_page",return_value=data), \
+                patch.object(self.agent,"_completion",side_effect=[assistant(self.call),{"content":"完成"}]):
+            self.agent.reply("查验")
+        self.session.compact(self.session.snapshot(),1,lambda *_:"以前的摘要")
+        reopened = ChatAgent("test-key",session=self.store.open_session(self.session.id))
+        with patch.object(reopened,"_completion",return_value={"content":"已处理"}) as model:
+            reopened.reply("回查历史 HX0123")
+            self.assertIn("结果为通过", str(model.call_args.args[0]))
+            self.assertNotIn("test-key", str(model.call_args.args[0]))
+            reopened.reply("继续工作")
+            self.assertNotIn("结果为通过", str(model.call_args.args[0]))
+        self.assertFalse(reopened._result_store.archived_evidence(1,"HX0123"))
+        self.assertIn("结果为通过",reopened._result_store.archived_evidence(1,"追溯“旧案”"))
+        other = ChatAgent("test-key",session=self.session,workspace=str(self.root.parent))
+        self.assertFalse(other._result_store.archived_evidence(1,"回查 HX0123"))
+
+    def test_corrupt_metrics_do_not_break_chat_or_overwrite_file(self):
+        path = self.session.path/"usage.json"
+        path.write_text("{invalid",encoding="utf8")
+        with self.assertLogs("chat_agent", level="WARNING"), \
+                patch.object(self.agent,"_completion",return_value={"content":"好"}):
+            self.assertEqual(self.agent.reply("继续"),"好")
+        self.assertEqual(path.read_text(encoding="utf8"),"{invalid")
+        self.assertEqual(self.session.snapshot().last_turn,1)
 
     def test_verified_quotes_and_batch_lookup(self):
         def digest(quotes):

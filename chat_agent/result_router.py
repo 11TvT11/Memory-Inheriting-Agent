@@ -1,5 +1,6 @@
 """按结果体量和结构选择原样传递、程序提取或独立的只读模型调用。"""
 import json
+from time import monotonic
 
 if __package__:
     from .memory import estimate_tokens
@@ -38,13 +39,13 @@ def _dump(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def route(name, result, size, available=None):
+def route(name, result, size, available=None, direct_limit=DIRECT_LIMIT):
     """错误、审批和写操作不交给模型判定。精确读取源码时优先使用原始片段。"""
     if name == "read_tool_result" or size <= ARCHIVE_LIMIT:
         return "direct"
     if name in EXACT_TOOLS or result.get("error") or result.get("status") == "denied":
         return "extract"
-    limit = DIRECT_LIMIT if available is None else max(ARCHIVE_LIMIT, min(DIRECT_LIMIT, available // 2))
+    limit = direct_limit if available is None else max(ARCHIVE_LIMIT, min(direct_limit, available // 2))
     if size <= limit:
         return "direct"
     if size >= LARGE_LIMIT:
@@ -104,7 +105,8 @@ def _parse(message, secret, material):
 class ResultRouter:
     """子任务共享模型连接，独占消息列表，不传会话历史、工具或审批回调。"""
 
-    def __init__(self, store, registry, complete, check, task, budget, notify):
+    def __init__(self, store, registry, complete, check, task, budget, notify, stats=None):
+        self.stats = stats
         self.store = store
         self.registry = registry
         self.complete = complete
@@ -152,9 +154,25 @@ class ResultRouter:
         return previous
 
     def project(self, name, call_id, result, remember):
+        feedback = self.stats.session if self.stats else None
+        limit = feedback.direct_limit(name, DIRECT_LIMIT) if feedback else DIRECT_LIMIT
+        started = monotonic()
+        calls = self.calls
+        before = self.stats.data.copy() if self.stats else {}
         raw = _dump(result)
         size = estimate_tokens(raw)
-        mode = route(name, result, size, self.available)
+        content = self._project(name, call_id, result, remember, limit, raw, size)
+        if feedback and name == "read_tool_result":
+            feedback.recall(result.get("result_id"))
+        elif feedback and call_id in self.store.originals and name in self.registry.entries:
+            ref, _ = self.store.originals[call_id]
+            tokens = sum(self.stats.data[k] - before[k] for k in ("input_tokens", "output_tokens"))
+            feedback.observe(name, ref, size, self.calls > calls, tokens,
+                             round((monotonic()-started)*1000), json.loads(content).get("mode") == "extract")
+        return content
+
+    def _project(self, name, call_id, result, remember, limit, raw, size):
+        mode = route(name, result, size, self.available, limit)
         if name == "read_tool_result":
             if "excerpt" in result or "matches" in result:
                 self.store.record_lookup(call_id, result)
@@ -167,7 +185,7 @@ class ResultRouter:
                 stats = statistics(result.get("columns"), result["rows"], self.task)
                 if stats:
                     projected = dict(projected, full_table_stats=stats)
-            mode = route(name, projected, estimate_tokens(_dump(projected)), self.available)
+            mode = route(name, projected, estimate_tokens(_dump(projected)), self.available, limit)
         if projected is result and size <= ARCHIVE_LIMIT and not contains_secret(raw, self.store.secret):
             return raw
         ref = self.store.stage(raw)
