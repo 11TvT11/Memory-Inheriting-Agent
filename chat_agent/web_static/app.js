@@ -424,6 +424,33 @@
   // 每批调用折叠为一行，展开后可查看操作对象、
   // 实时进度和错误信息。使用原生 <details> 元素，
   // 方便键盘和屏幕阅读器用户操作。
+  function executionTree(before = null) {
+    const nodes = new Map();
+    const labels = {running:'执行中', completed:'完成', ok:'完成', failed:'失败', error:'错误',
+      partial:'部分完成', blocked:'受阻', unsupported:'能力缺失', needs_input:'待补充',
+      skipped:'已跳过', uncertain:'待核实', unverified:'未核验'};
+    return node => {
+      let view = nodes.get(node.id);
+      if (!view) {
+        const box = document.createElement('details');
+        box.className = 'execution-node';
+        const title = document.createElement('summary');
+        const note = document.createElement('div');
+        box.append(title, note);
+        if (node.parent) nodes.get(node.parent)?.box.append(box);
+        else ui.messages.insertBefore(box, before);
+        box.open = node.status === 'running' && node.depth < 3;
+        view = {box, title, note};
+        nodes.set(node.id, view);
+      }
+      view.title.textContent = (node.kind === 'decision' ? '执行树' : node.title) + ' · ' +
+        (labels[node.status] || node.status);
+      view.note.textContent = node.detail || '';
+      view.note.hidden = !node.detail;
+      if (!node.parent && node.status === 'completed') view.box.open = false;
+    };
+  }
+
   function createToolBlock() {
     const details = document.createElement('details');
     details.className = 'tool-log';
@@ -552,7 +579,7 @@
     byId('stats-total').textContent = info.measured
       ? fmt(info.input_tokens + info.output_tokens) + (pending ? '（部分）' : '') : '—';
     byId('stats-io').textContent = info.measured
-      ? '输入 ' + fmt(info.input_tokens) + ' · 输出 ' + fmt(info.output_tokens) : '等待用量回传';
+      ? '输入 ' + fmt(info.input_tokens) + ' · 输出 ' + fmt(info.output_tokens) + ' · 主输入峰值 ' + fmt(info.main_peak || 0) : '等待用量回传';
     if (!info.measured && info.category === 'end') byId('stats-io').textContent = '未返回用量';
     byId('stats-cache').textContent = info.cache_input
       ? fmt(info.cached_tokens) + ' (' + (100 * info.cached_tokens / info.cache_input).toFixed(1) + '%)' : '—';
@@ -570,7 +597,8 @@
     bar.value = Math.min(percent, 100);
     bar.classList.toggle('high', percent >= 75);
     byId('context-percent').textContent = percent.toFixed(1) + '%';
-    byId('context-count').textContent = '约 ' + used.toLocaleString('zh-CN') + ' / ' + limit.toLocaleString('zh-CN') + ' token';
+    byId('context-count').textContent = (info.executor ? '执行层约 ' : '主会话约 ') +
+      used.toLocaleString('zh-CN') + ' / ' + limit.toLocaleString('zh-CN') + ' token';
     const progress = byId('context-progress');
     const compressing = phase === 'history' || phase === 'fragment';
     progress.hidden = !compressing;
@@ -623,7 +651,8 @@
     if (Array.isArray(data?.messages)) {
       for (const item of data.messages) {
         if ((item?.role === 'user' || item?.role === 'assistant') && typeof item.content === 'string') {
-          if (item.role === 'assistant' && Array.isArray(item.tools) && item.tools.length) {
+          if (item.tree?.length > 1) item.tree.forEach(executionTree());
+          else if (item.role === 'assistant' && Array.isArray(item.tools) && item.tools.length) {
             addToolBlock(item.tools);
           }
           addMessage(item.role, item.content);
@@ -876,6 +905,8 @@
     syncControls();
     let assistant;
     let toolBlock = null;
+    let tree = null;
+    let root = null;
     let copyAvailable = false;
     let completed = false;
     try {
@@ -893,6 +924,14 @@
       scrollToEnd();
       await readStream(response, (event) => {
         switch (event.type) {
+          case 'tree':
+            if (!event.node.parent) root = event.node;
+            if (!tree && event.node.parent) {
+              tree = executionTree(assistant.message);
+              tree(root);
+            }
+            if (tree) tree(event.node);
+            break;
           case 'stats':
             showStats(event);
             started = performance.now() - event.elapsed_ms;
@@ -915,6 +954,10 @@
             if (typeof event.text === 'string' && event.text) addNotice(event.text);
             break;
           case 'tool': {
+            if (tree) {
+              ui.status.textContent = event.phase === 'start' ? '正在执行：' + event.verb : '正在核对执行结果…';
+              break;
+            }
             const follow = isAtEnd();
             if (!toolBlock) {
               toolBlock = createToolBlock();
@@ -968,6 +1011,7 @@
       setText(ui.error, messageFor(error, '回复意外中断。请检查本地 Agent 是否仍在运行。'));
     } finally {
       clearInterval(timer);
+      if (!completed && tree && root) tree({...root, status: 'failed', detail: '任务中断，请核对已执行的步骤。'});
       closeApproval();
       currentRun = null;
       stopTask.hidden = true;

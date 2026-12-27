@@ -49,7 +49,9 @@ class SessionStats:
     def totals(self):
         result = {}
         for group in self.records.values():
-            _sum(result, group["totals"])
+            values = group["totals"].copy()
+            result["main_peak"] = max(result.get("main_peak",0),values.pop("main_peak",0))
+            _sum(result, values)
         return result
 
     def direct_limit(self, tool, default):
@@ -74,7 +76,9 @@ class SessionStats:
         if not self.writable:
             return
         group = self.records.setdefault(self.model, dict(totals={}, tools={}, recent={}))
-        _sum(group["totals"], dict(stats.data, runs=1, completed=int(completed),
+        values = stats.data.copy()
+        group["totals"]["main_peak"] = max(group["totals"].get("main_peak",0),values.pop("main_peak",0))
+        _sum(group["totals"], dict(values, runs=1, completed=int(completed),
                                    elapsed_ms=round((monotonic()-stats.start)*1000)))
         for row in self.history.values():
             tool = row["tool"]

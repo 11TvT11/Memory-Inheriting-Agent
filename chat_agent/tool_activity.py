@@ -15,6 +15,7 @@ MAX_TARGET = 120
 MAX_DETAIL = 160
 
 VERBS = {
+    "search_history": "检索历史证据",
     "read_tool_result": "回查原文",
     "read_local_file": "读取文件",
     "read_local_skill": "读取技能",

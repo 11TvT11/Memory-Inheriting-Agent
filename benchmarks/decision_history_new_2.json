@@ -1,0 +1,1 @@
+{"case": "history", "arm": "new", "rep": 2, "turns": 200, "expected": ["青岚718", "松柏394", "白鹭562"], "calls": [{"kind": "main", "inp": 656, "out": 3, "cached": 512, "seconds": 1.188, "calls": []}], "seconds": 2.484, "answer": "白鹭562", "correct": 1, "ordered": false, "peak": 656, "main": 656, "total": 659, "through": 0, "pending": 0}

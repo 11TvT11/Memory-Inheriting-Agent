@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from chat_agent.agent import ChatAgent, ChatError, GOAL_TOOL, SUMMARY_PROMPT
+from chat_agent.agent import ExecutionAgent, ChatError, GOAL_TOOL, SUMMARY_PROMPT
 from chat_agent.context_manager import ContextManager
 from chat_agent.memory import MemoryError, MemoryStore, format_goal
 
@@ -35,7 +35,7 @@ class MemoryTests(unittest.TestCase):
         self.root = Path(directory.name) / "memory"
         self.store = MemoryStore(self.root)
         self.session = self.store.create_session()
-        self.agent = ChatAgent("test-key", session=self.session)
+        self.agent = ExecutionAgent("test-key", session=self.session)
         window = patch("chat_agent.agent.INPUT_BUDGET", TEST_WINDOW)
         window.start()
         self.addCleanup(window.stop)
@@ -55,7 +55,7 @@ class MemoryTests(unittest.TestCase):
         reopened = MemoryStore(self.root)
         new_id = reopened.create_session().id
         self.assertEqual((self.session.id, new_id), ("01", "02"))
-        resumed = ChatAgent("test-key", session=reopened.open_session("1"))
+        resumed = ExecutionAgent("test-key", session=reopened.open_session("1"))
         with patch.object(resumed, "_completion", return_value=completion("继续。")) as send:
             resumed.reply("我们做到哪了？")
         messages = send.call_args.args[0]

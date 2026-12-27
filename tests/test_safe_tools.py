@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from chat_agent.agent import ChatAgent
+from chat_agent.agent import ExecutionAgent
 from chat_agent.safe_tools import ToolError, clean_output, read_local_file, run_cli
 from chat_agent.web_search import SEARCH_URL, web_search
 
@@ -117,7 +117,7 @@ class LocalToolTests(unittest.TestCase):
             "action": "create_empty_file", "path": "notes.md", "approve": True,
         })}}
         approve = Mock(return_value=True)
-        result = ChatAgent("test-key")._run_tool(call, {}, "建空文件", approve)
+        result = ExecutionAgent("test-key")._run_tool(call, {}, "建空文件", approve)
         self.assertIn("error", result)
         approve.assert_not_called()
 

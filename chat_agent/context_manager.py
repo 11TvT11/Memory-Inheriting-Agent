@@ -53,6 +53,8 @@ class WorkingContext:
 
 
 class ContextManager:
+    memory_prompt = MEMORY_PROMPT
+
     def __init__(self, session, api_key, completion, budget, recent_turns, on_progress=None):
         self._session = session
         self._api_key = api_key
@@ -134,7 +136,7 @@ class ContextManager:
         return estimate_tokens(json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False)) + 8 * len(messages) + 32
 
     def prepare_context(self, snapshot, current, tools, prompt, working=None):
-        prompt += "\n\n" + MEMORY_PROMPT
+        prompt += "\n\n" + self.memory_prompt
         working = working if working is not None else WorkingContext()
 
         def build():

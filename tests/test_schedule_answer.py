@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from chat_agent.agent import ChatAgent
+from chat_agent.agent import ExecutionAgent
 from chat_agent.memory import MemoryStore
 from chat_agent.schedule_answer import supplemental_schedule_answer
 from chat_agent.web import read_transcript
@@ -67,7 +67,7 @@ class ScheduleAnswerTests(unittest.TestCase):
         result = dict(PRIMARY, padding="附" * 9000)
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
             session = MemoryStore(Path(tmp) / "memory").create_session()
-            agent = ChatAgent("test-key", session=session)
+            agent = ExecutionAgent("test-key", session=session)
             chunks, seen = [], []
             def complete(messages, emit, tools, max_tokens=None):
                 if max_tokens is not None:

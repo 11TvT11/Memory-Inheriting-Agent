@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from chat_agent.agent import (API_URL, BASE_TOOLS, DEFAULT_MODEL, SYSTEM_PROMPT, ChatAgent, ChatError,
+from chat_agent.agent import (API_URL, BASE_TOOLS, DEFAULT_MODEL, SYSTEM_PROMPT, ExecutionAgent, ChatError,
                               DsmlStreamFilter, parse_dsml_calls, strip_dsml)
 from chat_agent.memory import MemoryError as SessionError, MemoryStore
 from chat_agent.table_tools import TableError
@@ -53,14 +53,14 @@ DSML_CALL = (
 )
 
 
-class ChatAgentTests(unittest.TestCase):
+class ExecutionAgentTests(unittest.TestCase):
     @patch("chat_agent.provider.urlopen")
     def test_usage_only_stream_events_and_missing_usage(self, send):
         stats = []
         usage = {"prompt_tokens":42, "completion_tokens":5, "prompt_cache_hit_tokens":32}
         frame = b"data: " + json.dumps({"choices":[],"usage":usage}).encode() + b"\n\n"
         send.side_effect = [io.BytesIO(event({"content":"好"}, "stop")+frame+frame+b"data: [DONE]\n\n"), response("收到")]
-        bot = ChatAgent("test-key")
+        bot = ExecutionAgent("test-key")
         bot.reply("查询", on_stats=stats.append)
         self.assertEqual(stats[-1]["input_tokens"],42)
         self.assertEqual(stats[-1]["cache_input"],42)
@@ -97,7 +97,7 @@ class ChatAgentTests(unittest.TestCase):
 
         self_outer = self
         send.return_value = LiveResponse()
-        chat = ChatAgent("test-key")
+        chat = ExecutionAgent("test-key")
         self.assertEqual(chat.reply("打个招呼。", on_chunk=chunks.append), "你好！")
         self.assertEqual(chunks, ["你", "好！"])
         self.assertEqual(send.call_args.args[0].get_header("Accept"), "text/event-stream")
@@ -105,7 +105,7 @@ class ChatAgentTests(unittest.TestCase):
     @patch("chat_agent.provider.urlopen")
     def test_incomplete_stream_does_not_save_partial_text(self, send):
         send.side_effect = [io.BytesIO(event({"content": "不完整"})), response("正常回复")]
-        chat = ChatAgent("test-key")
+        chat = ExecutionAgent("test-key")
         chunks = []
         with self.assertRaisesRegex(ChatError, "输出中断"):
             chat.reply("这个问题没完成。", on_chunk=chunks.append)
@@ -122,13 +122,13 @@ class ChatAgentTests(unittest.TestCase):
         call = dict(tool_call("call_1", "https://www.vlr.gg/event/stats/42"), index=0)
         send.return_value = io.BytesIO(event({"tool_calls": [call]}) + event({}, "tool_calls"))
         with self.assertRaisesRegex(ChatError, "输出中断"):
-            ChatAgent("test-key").reply("提取表格。")
+            ExecutionAgent("test-key").reply("提取表格。")
         extract.assert_not_called()
 
     @patch("chat_agent.provider.urlopen")
     def test_second_turn_sends_both_sides_of_history(self, send):
         send.side_effect = [response("你好，小林！"), response("你叫小林。")]
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
 
         self.assertEqual(agent.reply("我叫小林。"), "你好，小林！")
         self.assertEqual(agent.reply("我叫什么？"), "你叫小林。")
@@ -155,7 +155,7 @@ class ChatAgentTests(unittest.TestCase):
     @patch("chat_agent.provider.urlopen")
     def test_reset_drops_history(self, send):
         send.side_effect = [response("旧回复"), response("新回复")]
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         agent.reply("旧问题")
         agent.reset()
         agent.reply("新问题")
@@ -170,7 +170,7 @@ class ChatAgentTests(unittest.TestCase):
     def test_failed_requests_do_not_pollute_history(self, send):
         http_error = HTTPError(API_URL, 401, "Unauthorized", {}, io.BytesIO(b"private-response-body"))
         send.side_effect = [response("第一轮回复"), http_error, response(None), response("成功")]
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         agent.reply("第一轮问题")
         with self.assertRaisesRegex(ChatError, "HTTP 401") as error:
             agent.reply("失败问题")
@@ -192,7 +192,7 @@ class ChatAgentTests(unittest.TestCase):
         result = {"columns": ["Player", "ACS"], "rows": [["小林", "190"]], "row_count": 1}
         extract.return_value = result
         send.side_effect = [response(None, [call]), response("| Player | ACS |\n|---|---|\n| 小林 | 190 |"), response("小林。")]
-        chat = ChatAgent("test-key")
+        chat = ExecutionAgent("test-key")
 
         events = []
         self.assertIn("| 小林 | 190 |", chat.reply(f"请把 {url} 提取成表格。", on_tool=events.append))
@@ -217,7 +217,7 @@ class ChatAgentTests(unittest.TestCase):
         extract.side_effect = TableError("该站点拒绝访问。")
         send.side_effect = [response(None, [tool_call("call_01", url), tool_call("call_02", url)]), response("该站点拒绝访问。")]
 
-        self.assertEqual(ChatAgent("test-key").reply("整理赛事积分榜。"), "该站点拒绝访问。")
+        self.assertEqual(ExecutionAgent("test-key").reply("整理赛事积分榜。"), "该站点拒绝访问。")
         extract.assert_called_once_with(url=url)
         tools = json.loads(send.call_args.args[0].data)["messages"][-2:]
         self.assertEqual([tool["tool_call_id"] for tool in tools], ["call_01", "call_02"])
@@ -234,7 +234,7 @@ class ChatAgentTests(unittest.TestCase):
             response(None, [named_call("fallback", "read_schedule", days=5, start_on="2026-12-07")]),
             response("号角未核实 12 月 7 日；VLR.gg 此次没有返回当天比赛。"),
         ]
-        result = ChatAgent("test-key").reply("去号角看看这几天的无畏契约比赛日程")
+        result = ExecutionAgent("test-key").reply("去号角看看这几天的无畏契约比赛日程")
         self.assertIn("VLR.gg", result)
         search.assert_called_once_with(query="号角 近期赛程", api_key="test-key")
         read_calendar.assert_called_once_with(days=5, api_key="test-key")
@@ -242,7 +242,7 @@ class ChatAgentTests(unittest.TestCase):
 
     @patch("chat_agent.tool_registry.run_paper_cut", return_value={"status": "denied"})
     def test_paper_cut_uses_the_existing_user_approval_callback(self, run_paper_cut):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         approve = lambda _: False
         result = agent._run_tool(named_call("demo", "run_paper_cut", action="demo"), {}, "构建剪纸样例", approve)
         self.assertEqual(result, {"status": "denied"})
@@ -254,7 +254,7 @@ class ChatAgentTests(unittest.TestCase):
     @patch("chat_agent.tool_registry.run_project_tests")
     @patch("chat_agent.tool_registry.edit_code")
     def test_development_approval_is_a_trusted_callback_never_a_tool_argument(self, edit_code, run_tests):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         approve = lambda _: False
         with self.subTest(tool="edit_code"):
             call = named_call("edit", "edit_code", path="tests/test_demo.py", new_text="pass", approve=True)
@@ -278,7 +278,7 @@ class ChatAgentTests(unittest.TestCase):
             response(None, [tool_call("call_04", html_file=path)]), response("本地表格已提取。"),
             response(None, [tool_call("call_05", html_file=path)]), response("请重新指定文件。"),
         ]
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         self.assertEqual(agent.reply("提取表格。"), "请指定文件。")
         extract.assert_not_called()
         self.assertEqual(agent.reply(user_input), "本地表格已提取。")
@@ -293,12 +293,12 @@ class ChatAgentTests(unittest.TestCase):
             workspace = root / "project"
             workspace.mkdir()
             session = MemoryStore(root / "memory").create_session(title="工作区测试", workspace=str(workspace))
-            agent = ChatAgent("test-key", session=session)
+            agent = ExecutionAgent("test-key", session=session)
             self.assertEqual(agent.workspace, workspace.resolve())
             self.assertEqual(session.info()["workspace"], str(workspace.resolve()))
             agent._run_tool(named_call("read", "read_local_file", path="notes.md"), {}, "看看说明")
         read_file.assert_called_once_with(path="notes.md", root=workspace.resolve(), secret="test-key")
-        self.assertEqual(ChatAgent("test-key").workspace, Path(__file__).resolve().parents[1])
+        self.assertEqual(ExecutionAgent("test-key").workspace, Path(__file__).resolve().parents[1])
         self.assertEqual(agent._edit_policy, "workspace")
 
     def test_workspace_must_be_an_absolute_directory_path(self):
@@ -313,7 +313,7 @@ class ChatAgentTests(unittest.TestCase):
 
     @patch("chat_agent.agent.MAX_TOOL_CALLS", 2)
     def test_tool_budget_skips_extra_calls_but_keeps_the_turn_alive(self):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         notices = []
         calls = [named_call(f"read-{index}", "read_local_file", path=f"f{index}.txt") for index in range(3)]
         with patch.object(agent, "_completion", side_effect=[
@@ -342,7 +342,7 @@ class ChatAgentTests(unittest.TestCase):
 
     @patch("chat_agent.tool_registry.run_cli", return_value={"entries": ["SKILL.md"]})
     def test_text_form_tool_call_is_executed_and_the_markup_is_hidden(self, run_cli):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         chunks = []
         with patch.object(agent, "_completion", side_effect=[
             {"content": DSML_CALL, "tool_calls": []},

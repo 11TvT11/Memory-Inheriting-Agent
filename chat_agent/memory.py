@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic, sleep
 from uuid import uuid4
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 
 MEMORY_DIR = Path(__file__).resolve().parents[1] / "memory"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -154,6 +154,7 @@ class Snapshot:
     summary: str
     compacted_through: int
     turns: List[Tuple[int, list]]
+    task_state: Optional[dict] = None
 
     @property
     def last_turn(self):
@@ -471,6 +472,7 @@ class MemorySession:
             goal = (self.goal_file.read_text(encoding="utf-8")
                     if _local_entry(self.goal_file, stat.S_ISREG, optional=True) else DEFAULT_GOAL)
             turns = []
+            last_task = None
             for (number,), path in sorted(self._files(self.raw, TURN_FILE)):
                 if number > end:
                     messages = json.loads(path.read_text(encoding="utf-8"))
@@ -478,6 +480,14 @@ class MemorySession:
                         isinstance(message, dict) for message in messages
                     ) or messages[0].get("role") != "user" or messages[-1].get("role") != "assistant":
                         raise ValueError("invalid turn archive")
+                    # 新版执行轨迹与最终答复一起原子落盘，不进入主会话或滚动摘要。
+                    if "task" in messages[-1]:
+                        task = messages[-1]["task"]
+                        if task.get("contracts"):
+                            last_task = {"id":task["id"],"status":task["status"],
+                                         "objective":task["contracts"][-1]["objective"][:240]}
+                        visible = messages[-1].get("decision_text",messages[-1]["content"])
+                        messages = [messages[0], {"role":"assistant","content":visible}]
                     # 原始轮次供界面和回查使用，模型及摘要器只接收精简内容和标准协议字段。
                     for i, item in enumerate(messages):
                         if item.get("role") == "tool" and "model_content" in item:
@@ -486,7 +496,7 @@ class MemorySession:
                             messages[i] = {"role": "tool", "tool_call_id": item["tool_call_id"],
                                            "content": history_view(item["model_content"], item.get("result_id"))}
                     turns.append((number, messages))
-            return Snapshot(goal if goal.strip() != DEFAULT_GOAL.strip() else "", summary, end, turns)
+            return Snapshot(goal if goal.strip() != DEFAULT_GOAL.strip() else "", summary, end, turns,last_task)
         except (OSError, ValueError, UnicodeError):
             raise MemoryError("无法读取本地记忆：请检查会话文件是否完整。") from None
 

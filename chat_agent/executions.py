@@ -38,6 +38,10 @@ class ExecutionJournal:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 lines.append("工作区 " + data["workspace"])
                 point = data.get("checkpoint")
+                if data.get("tree"):
+                    lines.append("近期任务 " + json.dumps(data["tree"][-4:], ensure_ascii=False)[:700])
+                if data.get("reports"):
+                    lines.append("已完成的子任务 " + json.dumps(data["reports"][-1], ensure_ascii=False)[:500])
                 if point:
                     lines.append("中断检查点 " + json.dumps(point, ensure_ascii=False)[:1400])
                 for step in data["steps"]:

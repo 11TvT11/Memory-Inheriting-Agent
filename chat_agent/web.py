@@ -45,9 +45,12 @@ def read_transcript(session):
     try:
         paths = [path for _, path in sorted(session._files(session.raw, TURN_FILE), reverse=True)]
         turns, remaining = [], MAX_HISTORY_CHARS
+        read_budget = 32 * 1024 * 1024
         for path in paths[:MAX_TURNS]:
-            if path.stat().st_size > MAX_REQUEST * 8:
+            size = path.stat().st_size
+            if size > read_budget:
                 break
+            read_budget -= size
             messages = json.loads(path.read_text(encoding="utf-8"))
             question, answer = messages[0], messages[-1]
             if question["role"] != "user" or answer["role"] != "assistant":
@@ -57,13 +60,17 @@ def read_transcript(session):
                 raise ValueError
             # 旧版可能先流式输出主要来源的赛程，再用最终回答替换。
             # 读取时恢复合并后的内容，保留原始历史记录。
-            assistant = verified_answer(messages) or assistant
+            task = answer.get("task")
+            if not task:
+                assistant = verified_answer(messages) or assistant
             tools = tool_activity.collect(messages)
             remaining -= len(user) + len(assistant) + sum(
                 len(item["verb"]) + len(item["target"]) + len(item["detail"]) for item in tools)
             if remaining < 0:
                 break
             reply = {"role": "assistant", "content": assistant}
+            if task:
+                reply["tree"] = task["tree"]
             if tools:
                 reply["tools"] = tools
             turns.append([{"role": "user", "content": user}, reply])
@@ -401,6 +408,7 @@ class Handler(BaseHTTPRequestHandler):
                 agent.cancelled = cancel.is_set
                 options["on_context"] = lambda info: emit("context", run=run_id, **info)
                 options["on_stats"] = lambda info: emit("stats", run=run_id, **info)
+                options["on_tree"] = lambda node: emit("tree", node=node)
             emit("ping")
             try:
                 answer = agent.reply(text, **options, on_chunk=lambda part: emit("chunk", text=part),

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from chat_agent.agent import ChatAgent, ChatError
+from chat_agent.agent import ExecutionAgent, ChatError
 from chat_agent.memory import MemoryStore
 from chat_agent.provider import ContextOverflow
 from test_agent import named_call
@@ -26,7 +26,7 @@ class ContinuationTests(unittest.TestCase):
         budget.start()
         self.addCleanup(budget.stop)
         self.session = MemoryStore(Path(temp.name) / "memory").create_session()
-        self.agent = ChatAgent("dummy", session=self.session)
+        self.agent = ExecutionAgent("dummy", session=self.session)
         self.events = []
 
     def chat(self):
@@ -102,7 +102,7 @@ class ContinuationTests(unittest.TestCase):
                 self.chat()
         pending, = (self.session.path / "executions").glob("*.pending")
         self.assertNotIn("private body", pending.read_text(encoding="utf-8"))
-        resumed = ChatAgent("dummy", session=self.session)
+        resumed = ExecutionAgent("dummy", session=self.session)
         with patch.object(resumed, "_completion", return_value={"content": "ok"}) as model, \
                 patch.object(resumed, "_run_tool") as tool:
             resumed.reply("继续")

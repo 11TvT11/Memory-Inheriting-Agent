@@ -99,7 +99,7 @@ def run_case(sample, arm, rep, key, model):
     size = estimate_tokens(DUMP(data))
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         session = MemoryStore(Path(tmp)/"memory").create_session()
-        bot = agent.ChatAgent(key, model=model, session=session)
+        bot = agent.ExecutionAgent(key, model=model, session=session)
         # 固定首个工具调用和结果，隔离分流本身的影响。只允许模型回查临时会话内的结果。
         original_run = bot._run_tool
         original_complete = bot._completion

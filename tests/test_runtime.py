@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from chat_agent.agent import ChatAgent, ChatError, INPUT_BUDGET
+from chat_agent.agent import ExecutionAgent, ChatError, INPUT_BUDGET
 from chat_agent.memory import MemoryStore, SessionBusy, MemoryError
 from test_agent import DSML_CALL, named_call
 
@@ -18,7 +18,7 @@ class RuntimeTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.store = MemoryStore(self.root / "memory")
         self.session = self.store.create_session(workspace=str(self.root))
-        self.agent = ChatAgent("test-key", session=self.session)
+        self.agent = ExecutionAgent("test-key", session=self.session)
 
     def test_budget(self):
         self.assertEqual(INPUT_BUDGET, 1_000_000)
@@ -33,7 +33,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
     def test_workspace_refreshed_between_turns(self):
-        override = ChatAgent("test-key", session=self.session, workspace=str(self.root))
+        override = ExecutionAgent("test-key", session=self.session, workspace=str(self.root))
         self.store.update_session(self.session.id, workspace=str(self.root.parent))
         for agent, expected in [(self.agent, self.root.parent), (override, self.root)]:
             with patch.object(agent, "_completion", return_value={"content": "ok"}) as send:
@@ -59,7 +59,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_BODY", content)
         self.assertEqual(json.loads(content)["steps"][0]["status"], "ok")
         notices = []
-        resumed = ChatAgent("test-key", session=self.session)
+        resumed = ExecutionAgent("test-key", session=self.session)
         with patch.object(resumed, "_completion", return_value={"content": "ok"}) as send:
             resumed.reply("continue", on_notice=notices.append)
             self.assertIn("demo.py", notices[0])
@@ -92,7 +92,7 @@ class RuntimeTests(unittest.TestCase):
         self.store.update_session(self.session.id, title="released")
 
     def test_ephemeral_budget_and_invalid_override(self):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         with patch.object(agent, "_completion") as send:
             with patch.dict(os.environ, AGENT_INPUT_BUDGET="1000001"), self.assertRaises(ChatError):
                 agent.reply("test")
@@ -134,7 +134,7 @@ class RuntimeTests(unittest.TestCase):
         pending, = (self.session.path / "executions").glob("*.pending")
         self.assertIs(json.loads(pending.read_text(encoding="utf-8"))["steps"][0]["approved"], True)
         self.assertFalse(self.session.snapshot().turns)
-        resumed = ChatAgent("test-key", session=self.store.open_session(self.session.id))
+        resumed = ExecutionAgent("test-key", session=self.store.open_session(self.session.id))
         notices = []
         with patch.object(resumed, "_completion", return_value={"content": "ok"}):
             resumed.reply("check", on_notice=notices.append, on_approve=approve)
@@ -164,7 +164,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse((self.root / "denied.txt").exists())
 
     def test_one_million_input_window_drops_only_old_complete_turns(self):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         with patch.dict(os.environ, AGENT_INPUT_BUDGET="1000000"), \
                 patch.object(agent, "_completion", return_value={"content": "ok"}) as send:
             agent.reply("字" * 985000)

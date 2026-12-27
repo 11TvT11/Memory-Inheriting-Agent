@@ -7,7 +7,7 @@ class RunStats:
         self.notify = notify
         self.session = None
         self.start = monotonic()
-        self.data = dict(requests=0, child_calls=0, compression_calls=0, measured=0,
+        self.data = dict(requests=0, child_calls=0, compression_calls=0, measured=0, main_input=0, main_peak=0,
                          input_tokens=0, output_tokens=0, cached_tokens=0, cache_input=0)
 
     def report(self, kind, active):
@@ -30,6 +30,9 @@ class RunStats:
                     cached = usage.get("prompt_cache_hit_tokens")
                     if all(type(n) is int and n >= 0 for n in (inp, out)):
                         self.data["input_tokens"] += inp
+                        if kind == "main":
+                            self.data["main_input"] += inp
+                            self.data["main_peak"] = max(inp,self.data["main_peak"])
                         self.data["output_tokens"] += out
                         self.data["measured"] += 1
                         if type(cached) is int and 0 <= cached <= inp:

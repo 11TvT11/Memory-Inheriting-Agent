@@ -18,6 +18,13 @@ from chat_agent.memory import MemoryStore
 from chat_agent.tool_results import ResultStore
 
 
+def baseline_usage(session):
+    """旧基准沿用原始工具上下文估算，避免混用新的主会话视图。"""
+    prompt = agent._system_prompt("C:/demo") + "\n\n" + agent.MEMORY_PROMPT
+    messages = agent.ContextManager._memory_messages(session.snapshot(), [], prompt)
+    return agent.ContextManager._input_size(messages, [*agent.BASE_TOOLS,agent.GOAL_TOOL])
+
+
 def dump(x):
     return json.dumps(x, ensure_ascii=False)
 
@@ -54,14 +61,14 @@ def seed(session, case):
 
 
 def run(case, live, output):
-    with TemporaryDirectory(dir=ROOT) as root, patch.object(agent.ChatAgent, "_resolve_workspace", return_value="C:/demo"), \
+    with TemporaryDirectory(dir=ROOT) as root, patch.object(agent.ExecutionAgent, "_resolve_workspace", return_value="C:/demo"), \
             patch.object(agent, "_system_prompt", return_value=agent._system_prompt("C:/demo")), \
             patch.object(agent, "_input_budget", return_value=1000000):
         store = MemoryStore(Path(root)/"memory")
         session = store.create_session()
         session.raw.mkdir(exist_ok=True)
         markers = seed(session, case)
-        record = dict(case=case, turns=200, initial=agent.context_usage(session)["used"], calls=[])
+        record = dict(case=case, turns=200, initial=baseline_usage(session), calls=[])
         print(case, record["initial"], flush=True)
         if not live:
             return
@@ -103,18 +110,18 @@ def run(case, live, output):
         notices = []
         with patch.object(provider,"urlopen",send):
             try:
-                answer = execute(agent.ChatAgent(key, session=session))
+                answer = execute(agent.ExecutionAgent(key, session=session))
             except Interrupted:
                 session = store.open_session(session.id)
                 record["reopened"] = session.snapshot().compacted_through
                 record["pending"] = len(list((session.path/"executions").glob("*.pending")))
-                answer = execute(agent.ChatAgent(key, session=session))
+                answer = execute(agent.ExecutionAgent(key, session=session))
         session = store.open_session(session.id)
         record.update(answer=answer, correct=sum(m in answer for m in markers.values()),
                       ordered=all(m in answer for m in markers.values()) and
                       [answer.index(m) for m in markers.values()] == sorted(answer.index(m) for m in markers.values()),
                       recovered=any("中断检查点" in n for n in notices),
-                      through=session.snapshot().compacted_through, final=agent.context_usage(session)["used"],
+                      through=session.snapshot().compacted_through, final=baseline_usage(session),
                       pending_after=len(list((session.path/"executions").glob("*.pending"))))
         source = ResultStore(session,"C:/demo",key,{}).read(f"r1_{1:032x}",query="HX0001")
         record["recall"] = "HX0001" in source.get("excerpt","")

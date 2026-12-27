@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from chat_agent.agent import ChatAgent, ChatError, context_usage
+from chat_agent.agent import ExecutionAgent, ChatError, context_usage
 from chat_agent.memory import MemoryStore
 from chat_agent.result_router import route, _parse
 from chat_agent.session_stats import SessionStats
@@ -30,7 +30,7 @@ class ToolResultTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.store = MemoryStore(self.root / "memory")
         self.session = self.store.create_session(workspace=str(self.root))
-        self.agent = ChatAgent("test-key", session=self.session)
+        self.agent = ExecutionAgent("test-key", session=self.session)
         self.call = named_call("first", "read_web_page", url="https://example.com")
         self.data = {"status": "read", "requested_url": "https://example.com",
                      "excerpt": "首段" + "资料" * 2600 + "独有证据" + "内容" * 200}
@@ -92,7 +92,7 @@ class ToolResultTests(unittest.TestCase):
 
     def test_adaptive_route_and_model_isolation(self):
         for i in range(4):
-            bot = ChatAgent("test-key", session=self.session, model="first")
+            bot = ExecutionAgent("test-key", session=self.session, model="first")
             def respond(messages, emit, tools, max_tokens=None):
                 if max_tokens:
                     return summary()
@@ -129,7 +129,7 @@ class ToolResultTests(unittest.TestCase):
                 patch.object(self.agent,"_completion",side_effect=[assistant(self.call),{"content":"完成"}]):
             self.agent.reply("查验")
         self.session.compact(self.session.snapshot(),1,lambda *_:"以前的摘要")
-        reopened = ChatAgent("test-key",session=self.store.open_session(self.session.id))
+        reopened = ExecutionAgent("test-key",session=self.store.open_session(self.session.id))
         with patch.object(reopened,"_completion",return_value={"content":"已处理"}) as model:
             reopened.reply("回查历史 HX0123")
             self.assertIn("结果为通过", str(model.call_args.args[0]))
@@ -138,7 +138,7 @@ class ToolResultTests(unittest.TestCase):
             self.assertNotIn("结果为通过", str(model.call_args.args[0]))
         self.assertFalse(reopened._result_store.archived_evidence(1,"HX0123"))
         self.assertIn("结果为通过",reopened._result_store.archived_evidence(1,"追溯“旧案”"))
-        other = ChatAgent("test-key",session=self.session,workspace=str(self.root.parent))
+        other = ExecutionAgent("test-key",session=self.session,workspace=str(self.root.parent))
         self.assertFalse(other._result_store.archived_evidence(1,"回查 HX0123"))
 
     def test_corrupt_metrics_do_not_break_chat_or_overwrite_file(self):
@@ -204,7 +204,7 @@ class ToolResultTests(unittest.TestCase):
         self.assertNotIn("独有证据", str(self.session.snapshot().turns))
         ref = json.loads(original)[2]["result_id"]
         self.assertFalse(list((self.session.path / "results").glob("*.json")))
-        reopened = ChatAgent("test-key", session=self.store.open_session(self.session.id))
+        reopened = ExecutionAgent("test-key", session=self.store.open_session(self.session.id))
         pieces, offset = [], 0
         while offset is not None:
             part = self.read(reopened, ref, offset=offset, limit=900)
@@ -212,11 +212,11 @@ class ToolResultTests(unittest.TestCase):
             offset = part["next_offset"]
         self.assertEqual(json.loads("".join(pieces)), self.data)
         self.session.compact(self.session.snapshot(), 1, lambda *_: "已压缩")
-        branch = ChatAgent("test-key", session=self.store.branch_session(self.session.id))
+        branch = ExecutionAgent("test-key", session=self.store.branch_session(self.session.id))
         self.assertIn("独有证据", self.read(branch, ref, query="独有证据")["excerpt"])
-        other = ChatAgent("test-key", session=self.store.create_session(workspace=str(self.root)))
+        other = ExecutionAgent("test-key", session=self.store.create_session(workspace=str(self.root)))
         self.assertIn("error", self.read(other, ref))
-        moved = ChatAgent("test-key", session=self.session, workspace=str(self.root.parent))
+        moved = ExecutionAgent("test-key", session=self.session, workspace=str(self.root.parent))
         self.assertIn("error", self.read(moved, ref))
         for kwargs in ({"offset": -1}, {"limit": True}, {"limit": 2001}, {"path": "x"}, {"query": "x"*161}):
             self.assertIn("error", self.read(reopened, ref, **kwargs))
@@ -242,7 +242,7 @@ class ToolResultTests(unittest.TestCase):
             with self.assertRaises(ChatError):
                 self.agent.reply("检查")
         self.assertNotIn("test-key", str(model.call_args_list[1].args[0]))
-        reopened = ChatAgent("test-key", session=self.session)
+        reopened = ExecutionAgent("test-key", session=self.session)
         notices = []
         pending, = (self.session.path / "executions").glob("*.pending")
         ref = json.loads(pending.read_text(encoding="utf-8"))["checkpoint"]["result_ids"][0]
@@ -269,7 +269,7 @@ class ToolResultTests(unittest.TestCase):
                 self.assertEqual(set(item), {"role", "content", "tool_call_id"})
 
     def test_new_sessionless_chat_drops_in_memory_references_on_reset(self):
-        agent = ChatAgent("test-key")
+        agent = ExecutionAgent("test-key")
         data = {"text": "字"*900}
         with patch("chat_agent.tool_registry.read_web_page", return_value=data), \
                 patch.object(agent, "_completion", side_effect=[assistant(self.call), {"content": "ok"}]) as model:
@@ -282,7 +282,7 @@ class ToolResultTests(unittest.TestCase):
     def test_direct_result_only_kept_in_working_context_and_raw_archive(self):
         data = {"title":"纪要","excerpt":"中间证据" + "材料"*1200}
         for session in (self.session, None):
-            bot = ChatAgent("test-key", session=session)
+            bot = ExecutionAgent("test-key", session=session)
             with patch("chat_agent.tool_registry.read_web_page", return_value=data), \
                     patch.object(bot, "_completion", side_effect=[
                         assistant(self.call), {"content":"完成"}, {"content":"继续"}]) as model:
@@ -297,7 +297,7 @@ class ToolResultTests(unittest.TestCase):
                 self.assertEqual(view["title"], "纪要")
                 self.assertEqual(view["result_id"], direct["result_id"])
                 if session:
-                    bot = ChatAgent("test-key", session=self.store.open_session(session.id))
+                    bot = ExecutionAgent("test-key", session=self.store.open_session(session.id))
                     self.assertNotIn("中间证据", str(session.snapshot().turns))
                 self.assertIn("中间证据", self.read(bot, view["result_id"], query="中间证据")["excerpt"])
 
@@ -328,7 +328,7 @@ class ToolResultTests(unittest.TestCase):
             self.assertNotIn("X013", evidence)
             self.agent.reply("继续")
             self.assertNotIn("matched_rows", str(model.call_args.args[0]))
-        other = ChatAgent("test-key", session=self.session, workspace=str(self.root.parent))
+        other = ExecutionAgent("test-key", session=self.session, workspace=str(self.root.parent))
         self.assertFalse(other._result_store.table_evidence(self.session.snapshot().turns[0][1],"X012"))
 
     def test_compaction_keeps_reference_even_when_model_omits_it(self):

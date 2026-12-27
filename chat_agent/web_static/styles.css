@@ -516,6 +516,10 @@ button:disabled { cursor: not-allowed; }
 #run-stats > span { white-space: nowrap; }
 #stats-phase { color: var(--accent-strong); font-weight: 600; }
 #session-totals { margin-top: .3rem; line-height: 1.5; }
+.execution-node { margin: .45rem 0; font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+.execution-node summary { cursor: pointer; padding: .25rem; color: var(--accent-strong); }
+.execution-node .execution-node { margin-left: .85rem; border-left: 2px solid var(--line); padding-left: .65rem; }
+.execution-node > div { padding: .25rem .8rem; white-space: pre-wrap; }
 #context-progress::-webkit-progress-value { background: #298475; }
 #stop-task { font-size: inherit; color: var(--danger); padding: 0; }
 @media (max-width: 480px) {
