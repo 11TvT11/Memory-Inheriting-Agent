@@ -14,6 +14,8 @@ from time import monotonic, time
 
 from dotenv import load_dotenv
 
+from .experience import Experience
+from .task_board import TaskBoard
 from .agent import DEFAULT_MODEL, ChatAgent, ChatError, context_usage
 from .memory import TURN_FILE, MemoryError, MemoryStore, SessionBusy
 from .safe_tools import PROJECT_ROOT
@@ -26,7 +28,7 @@ log = logging.getLogger("chat_agent.web")
 HOST = "127.0.0.1"
 PORT = 8765
 STATIC = Path(__file__).with_name("web_static")
-SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop))?")
+SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop|board|experience))?")
 APPROVAL_ROUTE = re.compile(r"/api/approvals/([a-f0-9]{32})")
 ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
 MAX_MESSAGE = 20_000
@@ -84,7 +86,7 @@ class BrowserApprovals:
         self.lock = Lock()
         self.pending = {}
 
-    def ask(self, request, emit):
+    def ask(self, request, emit, cancelled=lambda: False):
         ticket = secrets.token_hex(16)
         signal = Event()
         entry = {"signal": signal, "approved": False, "answered": False, "expires": monotonic() + APPROVAL_SECONDS}
@@ -96,12 +98,12 @@ class BrowserApprovals:
             emit("approval", id=ticket, action=request.action, path=request.path, effect=request.effect)
             while True:
                 remaining = entry["expires"] - monotonic()
-                if remaining <= 0:
+                if cancelled() or remaining <= 0:
                     emit("approval_expired", id=ticket)
                     log.warning("审批超时 [%s] %s，%.0f 秒内未决定，按拒绝处理",
                                 ticket[:8], request.action, monotonic() - started)
                     return False
-                if signal.wait(min(remaining, 5)):
+                if signal.wait(min(remaining, 1)):
                     log.info("审批结果 [%s] %s：%s（等待 %.0f 秒）", ticket[:8], request.action,
                              "已批准" if entry["approved"] else "已拒绝", monotonic() - started)
                     return entry["approved"]
@@ -236,6 +238,23 @@ class Handler(BaseHTTPRequestHandler):
                                  "default_workspace": str(PROJECT_ROOT)})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
+            if match and match[2] in ("board","experience"):
+                session = self.server.store.open_session(match[1])
+                workspace = session.info()["workspace"]
+                if match[2]=="board":
+                    board = TaskBoard(session,workspace)
+                    if not self.server.active_run:
+                        board.import_pending()
+                    payload = board.read()
+                    active = self.server.active_run
+                    if not active or active[0]!=session.id:
+                        for task in payload["tasks"]:
+                            if task["status"]=="running":
+                                task["status"]="paused"
+                else:
+                    payload = {"items":Experience(session,workspace).list()}
+                self._json(200,payload)
+                return
             if match and not match[2]:
                 session = self.server.store.open_session(match[1])
                 self._json(200, self._session_payload(session))
@@ -281,6 +300,25 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(409, {"error": "此次审批已过期或已经处理。"})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
+            if match and match[2] in ("board","experience"):
+                session = self.server.store.open_session(match[1])
+                workspace = session.info()["workspace"]
+                if match[2]=="experience":
+                    library = Experience(session,workspace,self.server.api_key)
+                    library.edit(data)
+                    self._json(200,{"items":library.list()})
+                    return
+                board = TaskBoard(session,workspace,self.server.api_key)
+                active = self.server.active_run
+                if data.get("run") and (not active or active[:2]!=(session.id,data["run"])):
+                    self._json(409,{"error":"本次运行已结束，请重新选择任务。"})
+                    return
+                payload = board.update(data)
+                if (payload["updates"][-1]["kind"]=="adjust" and active and active[0]==session.id
+                        and payload["tasks"][-1]["id"]==data["task"]):
+                    active[2].set()
+                self._json(200,payload)
+                return
             if match and match[2] == "settings":
                 self._update_settings(match[1], data)
                 return
@@ -414,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
                 answer = agent.reply(text, **options, on_chunk=lambda part: emit("chunk", text=part),
                                      on_notice=lambda note: emit("notice", text=note),
                                      on_tool=lambda item: emit("tool", **item),
-                                     on_approve=lambda request: self.server.approvals.ask(request, emit))
+                                     on_approve=lambda request: self.server.approvals.ask(request, emit, getattr(agent,"cancelled",lambda: False)))
             except (ChatError, MemoryError) as exc:
                 log.warning("会话 %s 本轮失败：%s", session_id, exc)
                 emit("error", text=str(exc))

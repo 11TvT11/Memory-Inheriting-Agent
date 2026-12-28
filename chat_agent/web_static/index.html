@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="agent-token" content="__AGENT_TOKEN__">
-  <meta name="theme-color" content="#fcfcfe">
+  <meta name="theme-color" content="#f8f6ed">
   <title>零 · 本地对话</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
@@ -18,7 +18,7 @@
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3Z"/></svg>
           </span>
-          <span class="brand-name" id="sidebar-title">零 <span>本地 Agent</span></span>
+          <span class="brand-name" id="sidebar-title">零 <span>VCTAgent</span></span>
         </div>
         <button class="icon-button mobile-only" id="close-sidebar" type="button" aria-label="关闭会话列表">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -28,6 +28,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         新建会话
       </button>
+      <button class="library-open" id="library-open" type="button"><span aria-hidden="true">✳</span> 经验中心 <span>↗</span></button>
       <nav class="history" aria-labelledby="history-title">
         <h2 id="history-title">历史会话</h2>
         <p class="history-hint" id="history-hint">正在读取会话…</p>
@@ -47,6 +48,7 @@
           <p id="chat-details" hidden></p>
           <p id="branch-origin" hidden></p>
         </div>
+        <button class="pin-toggle" id="board-toggle" type="button" aria-controls="board-pane">任务板</button>
         <span id="model-badge" class="model-badge" hidden></span>
         <div id="session-actions" class="session-actions" role="group" aria-label="当前会话操作" hidden>
           <button id="edit-session" class="session-action" type="button" title="更改会话名称或工作区">会话设置</button>
@@ -62,20 +64,25 @@
 
       <section class="chat-scroll" id="chat-scroll" aria-label="对话记录" tabindex="0">
         <div id="empty-chat" class="empty-chat">
-          <div class="welcome-mark" aria-hidden="true">
-            <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m13 3 2.8 7.2L23 13l-7.2 2.8L13 23l-2.8-7.2L3 13l7.2-2.8L13 3Z"/><path d="M22 4v5m-2.5-2.5h5M22 19v5m-2.5-2.5h5"/></svg>
+          <div class="sticker" aria-hidden="true">
+            <svg viewBox="0 0 164 115" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+              <path id="spark" fill="#ffcf46" d="M72 12Q77 6 81 14L91 35 119 29Q128 28 123 37L110 56 130 74Q137 82 126 82L100 81 98 103Q97 111 90 106L71 89 48 101Q39 105 42 95L48 75 25 64Q16 59 26 54L52 46 48 23Q47 14 56 19L70 29Z"/>
+              <ellipse cx="67" cy="54" rx="2.8" ry="6" fill="currentColor"/><ellipse cx="85" cy="53" rx="2.8" ry="6" fill="currentColor"/>
+              <path d="M61 65Q76 85 91 64M16 30l11 6m-2-19 9 11M134 92l7 6m-1-17 12 1"/>
+              <path fill="#ff7556" d="m137 9 4 10 10 4-10 3-4 11-4-11-10-3 10-4Z"/>
+            </svg>
           </div>
-          <h2>今天想聊些什么？</h2>
-          <p>从一个问题开始，或选择下方的示例。</p>
+          <h2>今天，想做点<span>什么？</span></h2>
+          <p>我是零。给我一件事，我们一起把它做完。</p>
           <div class="examples" id="examples">
             <button type="button" data-prompt="去号角看看这几天的无畏契约比赛日程。" disabled>
               <span>查看近期赛程</span><span class="example-arrow" aria-hidden="true">↗</span>
             </button>
-            <button type="button" data-prompt="给我一份适合初学者的一周 Python 学习计划。" disabled>
-              <span>制定学习计划</span><span class="example-arrow" aria-hidden="true">↗</span>
+            <button type="button" data-prompt="只读检查当前工作区，介绍项目的入口和目录结构。" disabled>
+              <span>读懂这个项目</span><span class="example-arrow" aria-hidden="true">↗</span>
             </button>
-            <button type="button" data-prompt="用本地 paper-cut 技能，先构建一份虚构赛事的剪纸视频样例工程和封面，不要直接渲染。" disabled>
-              <span>试做剪纸视频</span><span class="example-arrow" aria-hidden="true">↗</span>
+            <button type="button" data-prompt="回查我们之前讨论的决定，列出还需要确认的事项。" disabled>
+              <span>回顾上次决定</span><span class="example-arrow" aria-hidden="true">↗</span>
             </button>
           </div>
         </div>
@@ -110,6 +117,7 @@
             <div id="session-totals" class="context-row" hidden></div>
           </div>
           <p id="chat-error" class="inline-error" role="alert" hidden></p>
+          <div class="update-line" id="update-line" hidden>补充将在下一次决策时送达 <button type="button" id="adjust">暂停并调整</button></div>
           <div class="compose-box">
             <label for="message-input" class="visually-hidden">消息</label>
             <textarea id="message-input" name="message" rows="1" placeholder="输入消息…" aria-describedby="compose-help" disabled></textarea>
@@ -124,6 +132,31 @@
         </form>
       </div>
     </main>
+    <aside class="board-pane" id="board-pane" aria-label="认知状态与任务">
+      <header><strong>任务板</strong><button id="board-close" type="button" aria-label="收起任务板">×</button></header>
+      <div class="note">
+        <div class="note-top">当前认知 <span id="board-version">v0</span></div>
+        <div id="board-summary">发出第一条消息后，在这里核对目标与执行计划。</div>
+        <button type="button" id="correct" hidden>指正或补充 ↗</button>
+      </div>
+      <div class="board-caption">任务记录</div>
+      <div id="task-list"></div>
+    </aside>
+    <dialog class="paper-dialog" id="library">
+      <header><h2>经验中心</h2><button type="button" id="library-close" aria-label="关闭经验中心">×</button></header>
+      <p>只在当前工作区共享。候选经验净成功 3 次或经你确认才会使用。连续失败 2 次或 30 天未验证会失效。</p>
+      <div id="library-tabs"><button type="button" data-role="decision">决策经验</button><button type="button" data-role="execution">执行经验</button></div>
+      <div id="library-items"></div>
+      <p role="alert" id="library-error"></p>
+    </dialog>
+    <dialog class="paper-dialog" id="correct-dialog">
+      <header><h2>指正任务</h2><button type="button" id="correct-close" aria-label="关闭指正窗口">×</button></header>
+      <p id="correct-goal"></p>
+      <textarea id="correct-text" maxlength="2000" rows="4" placeholder="补充约束、更正目标，或说明待确认事项…"></textarea>
+      <p id="correct-error" role="alert"></p>
+      <button type="button" id="correct-send">保存补充</button>
+      <button type="button" id="correct-pause">暂停并调整</button>
+    </dialog>
   </div>
 
   <dialog id="approval-dialog" class="approval-dialog" aria-labelledby="approval-title" aria-describedby="approval-explanation">

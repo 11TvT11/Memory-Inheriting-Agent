@@ -96,8 +96,11 @@
     ui.retry.disabled = locked;
     for (const button of ui.sessionList.querySelectorAll('button')) button.disabled = locked;
     ui.input.disabled = state.configured !== true;
-    ui.input.readOnly = locked;
-    ui.send.disabled = !canChat() || !ui.input.value.trim();
+    const adding = Boolean(state.stream && currentRun);
+    ui.input.readOnly = locked && !adding;
+    ui.input.placeholder = adding ? '补充本次任务的要求…' : '输入消息…';
+    byId('update-line').hidden = !adding;
+    ui.send.disabled = !(canChat() || adding) || !ui.input.value.trim();
     for (const button of ui.examples.querySelectorAll('button')) button.disabled = !canChat();
   }
 
@@ -335,6 +338,8 @@
       const data = await request(`${sessionPath(id)}/settings`, { json: { title, workspace } });
       if (sessionId(data?.session) !== id) throw new RequestError('本地 Agent 返回了无法识别的会话信息。');
       saveSession(data.session);
+      chosen=null;
+      reloadBoard();
     } catch (error) {
       ui.saveSettings.disabled = ui.cancelSettings.disabled = false;
       setText(ui.settingsError, messageFor(error, '无法保存会话设置，请重试。'));
@@ -620,7 +625,12 @@
     byId('context-phase').textContent = note;
     byId('context-work').hidden = !note;
     if (info.run && phase !== 'idle') {
-      currentRun = info.run;
+      if (currentRun!==info.run) {
+        currentRun=info.run;
+        chosen=null;
+        syncControls();
+        reloadBoard();
+      }
       stopTask.hidden = false;
     }
     if (phase === 'idle') stopTask.hidden = true;
@@ -642,6 +652,8 @@
   });
 
   function setConversation(data) {
+    chosen=null;
+    reloadBoard();
     showSessionTotals(data?.session_totals);
     byId('run-stats').hidden = true;
     showContext(data?.context || (currentId() ? newUsage : null));
@@ -891,6 +903,7 @@
 
   async function sendMessage() {
     const text = ui.input.value.trim();
+    if (state.stream && currentRun) return submitUpdate('note');
     if (!text || !canChat()) return;
     const draftId = currentId();
     state.stream = true;
@@ -1038,6 +1051,7 @@
         ui.status.textContent = '';
       }
       state.stream = false;
+      reloadBoard();
       syncControls();
       if (document.activeElement === document.body && !mobile.matches && !ui.input.disabled) {
         ui.input.focus({ preventScroll: true });
@@ -1128,5 +1142,176 @@
   });
 
   closeDrawer(false);
+  // 任务和版本均取自服务端，过期的异步响应不能覆盖新会话。
+  const boardPane = byId('board-pane');
+  let board = {tasks: [], updates: [], version: 0};
+  let chosen = null, boardRequest = 0, selected = null, editing = null;
+  const labels = {running:'进行中', completed:'已结束', paused:'待恢复', partial:'部分完成',
+    failed:'中断', blocked:'受阻', interrupted:'中断', unverified:'未核实', unsupported:'缺少能力',
+    uncertain:'待核实', needs_input:'待补充', active:'生效中', disabled:'已禁用', candidate:'候选', expired:'已失效'};
+  function element(tag, text, parent) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+  function action(parent, title, fn) {
+    const el = element('button', title, parent);
+    el.type = 'button';
+    el.addEventListener('click', fn);
+    return el;
+  }
+  function drawBoard() {
+    const summary = byId('board-summary'), list = byId('task-list');
+    list.replaceChildren();
+    summary.replaceChildren();
+    selected = board.tasks.find(t => t.id === chosen) || board.tasks[board.tasks.length-1];
+    byId('board-version').textContent = 'v'+ (selected?.version || 0);
+    byId('correct').hidden = !selected;
+    if (!selected) {
+      summary.textContent = '发出第一条消息后，在这里核对目标与执行计划。';
+      element('p','暂无任务',list);
+      return;
+    }
+    element('small','用户目标 · '+labels[selected.status],summary);
+    element('p', selected.goal, summary);
+    for (const p of selected.plan) {
+      element('small','计划 v'+p.version+' · '+(labels[p.status] || p.status),summary);
+      element('p',p.objective,summary);
+      if (p.constraints) element('p','约束 · '+p.constraints,summary);
+      if (p.acceptance) element('p','验收 · '+p.acceptance,summary);
+      if (p.summary) element('p','执行报告 · '+p.summary,summary);
+    }
+    for (const file of selected.receipts) element('p','✓ '+(file.root==='project'?'项目目录 / ':'')+file.path+(file.kind==='file'?' · '+file.bytes+' B':''),summary);
+    const updates = board.updates.filter(u=>u.task===selected.id);
+    for (const u of updates) {
+      element('small','v'+u.version+' · '+(u.applied?'已送达':'待处理'),summary);
+      element('p',u.text,summary);
+    }
+    if (!state.stream && (selected.status!=='completed' || updates.some(u=>!u.applied))) {
+      action(summary,'继续此任务',()=>{
+        ui.input.value = '继续任务 #'+selected.id+' '+ui.input.value;
+        ui.input.dispatchEvent(new Event('input'));
+        document.body.classList.remove('board-open');
+        ui.input.focus();
+      });
+    }
+    for (const t of [...board.tasks].reverse()) {
+      const pending = board.updates.some(u=>u.task===t.id && !u.applied);
+      const button = action(list,t.goal,()=>{chosen=t.id;drawBoard();boardPane.scrollTop=0;});
+      button.setAttribute('aria-pressed',String(t.id===selected.id));
+      element('small',(labels[t.status]||t.status)+' · '+t.id.slice(0,6)+(pending?' · 有补充':''),button);
+    }
+  }
+  async function refreshBoard() {
+    const id = currentId(), ticket = ++boardRequest;
+    const data = id ? await request(sessionPath(id)+'/board') : {tasks:[],updates:[],version:0};
+    if (ticket!==boardRequest || id!==currentId()) return;
+    board = data;
+    drawBoard();
+  }
+  function reloadBoard() {
+    void refreshBoard().catch(error=>setText(ui.error,messageFor(error,'读取任务板失败。')));
+  }
+  byId('board-toggle').onclick = ()=>{
+    document.body.classList.remove('board-hidden');
+    document.body.classList.add('board-open');
+    reloadBoard();
+  };
+  byId('board-close').onclick = ()=>{
+    document.body.classList.remove('board-open');
+    document.body.classList.add('board-hidden');
+  };
+  function adjustKind(text) {
+    return /停止任务|马上停|暂停执行|撤回授权|(?:不要|禁止|别再|停止)(?:再|继续)?(?:写入|修改|删除|操作|执行)/.test(text)?'adjust':'note';
+  }
+  async function submitUpdate(kind, modal=false) {
+    const box = modal ? byId('correct-text') : ui.input;
+    const text = box.value.trim();
+    const errorBox = modal ? byId('correct-error') : ui.error;
+    if (!text || text.length>2000) return setText(errorBox,'补充要求应为 1 至 2000 字。');
+    const id=currentId();
+    try {
+      if (!modal) await refreshBoard();
+      const target = modal ? editing : {task:board.tasks[board.tasks.length-1]?.id,version:board.version};
+      if (!target?.task || id!==currentId() || (!modal && !currentRun)) throw new Error('任务已结束，请重新发送。');
+      const json = {...target,text,kind:kind==='adjust'?kind:adjustKind(text)};
+      if (!modal) json.run=currentRun;
+      await request(sessionPath(id)+'/board',{json});
+      if (id!==currentId()) return;
+      if (modal) byId('correct-dialog').close();
+      else if (box.value.trim()===text) {
+        box.value='';
+        box.dispatchEvent(new Event('input'));
+      }
+      setText(errorBox,'');
+      ui.status.textContent=json.kind==='adjust'?'已保存指正，等待暂停':'补充已入队，请在任务板查看状态';
+      reloadBoard();
+    } catch(error) {
+      setText(errorBox,messageFor(error,'补充未提交，请刷新后重试。'));
+      reloadBoard();
+    }
+  }
+  byId('correct').onclick=()=>{
+    editing={task:selected.id,version:board.version};
+    byId('correct-goal').textContent=selected.goal;
+    byId('correct-text').value='';
+    byId('correct-error').textContent='';
+    byId('correct-pause').hidden=selected.status!=='running';
+    byId('correct-dialog').showModal();
+  };
+  byId('correct-close').onclick=()=>byId('correct-dialog').close();
+  byId('correct-send').onclick=()=>submitUpdate('note',true);
+  byId('correct-pause').onclick=()=>submitUpdate('adjust',true);
+  byId('adjust').onclick=()=>submitUpdate('adjust');
+
+  // 经验只作为文本展示，用户编辑、禁用和删除都通过会话授权接口提交。
+  let role='decision', libraryRows=[];
+  function displayLibrary() {
+    const list=byId('library-items');
+    list.replaceChildren();
+    for (const tab of byId('library-tabs').children) tab.setAttribute('aria-pressed',String(tab.dataset.role===role));
+    for (const row of libraryRows.filter(item=>item.role===role)) {
+      const card=element('article','',list);
+      element('strong',row.title+' · '+labels[row.status],card);
+      element('p',row.lesson,card);
+      element('small','成功 '+row.success+'  /  失败 '+row.failure+' · '+new Date(row.updated*1000).toLocaleDateString(),card);
+      const refs=element('details','',card);
+      element('summary','查看来源',refs);
+      for(const source of row.sources) element('p','会话 '+source.session+' · '+source.task+' · '+(source.ok?'成功':'未通过'),refs);
+      for (const [op,label] of [['confirm','确认启用'],['edit','编辑'],['reject','标记失效'],['disable','禁用'],['delete','删除']]) {
+        action(card,label,()=>{
+          const data={id:row.id,action:op};
+          if (op==='edit') {
+            data.text=window.prompt('编辑并确认经验，最多 240 字',row.lesson);
+            if (!data.text) return;
+          }
+          if (op==='delete' && !window.confirm('删除这条经验和它的统计？')) return;
+          void library(data);
+        });
+      }
+    }
+    if (!list.children.length) element('p',currentId()?'还没有这类经验。执行任务后，候选经验会出现在这里。':'先打开一个会话，查看该工作区积累的经验。',list);
+  }
+  async function library(json) {
+    byId('library-error').textContent='';
+    const id=currentId();
+    try {
+      const result=id?await request(sessionPath(id)+'/experience',{json}):{items:[]};
+      if (currentId()!==id) return;
+      libraryRows=result.items;
+      displayLibrary();
+    } catch(error) {byId('library-error').textContent=messageFor(error,'无法更新经验。');}
+  }
+  byId('library-open').onclick=()=>{
+    closeDrawer(false);
+    libraryRows=[];
+    displayLibrary();
+    byId('library').showModal();
+    void library();
+  };
+  byId('library-close').onclick=()=>byId('library').close();
+  for (const tab of byId('library-tabs').children) tab.onclick=()=>{role=tab.dataset.role;displayLibrary();};
+
   void loadSessions();
 })();

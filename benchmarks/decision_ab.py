@@ -23,7 +23,7 @@ class Interrupted(Exception):
     """已提交首批压缩后模拟中断。"""
 
 
-def run(case, arm, live, output, rep):
+def run(case, arm, live, output, rep, repeat=1):
     with TemporaryDirectory(dir=ROOT) as root:
         store = MemoryStore(Path(root)/"memory")
         session = store.create_session(workspace=root)
@@ -85,7 +85,20 @@ def run(case, arm, live, output, rep):
                 patch.object(agent.ExecutionAgent,"_run_tool",safe_run),patch.object(agent,"_input_budget",return_value=1000000), \
                 patch.object(agent,"_system_prompt",return_value=agent._system_prompt("C:/demo")):
             try:
-                answer=ask()
+                for i in range(repeat):
+                    if repeat>1:
+                        expected = [f"CHK-{i*100+j}" for j in (41,53,69)]
+                        (Path(root)/"notes.txt").write_text("批号为"+"、".join(expected),encoding="utf8")
+                        start_index = len(record["calls"])
+                        tick = monotonic()
+                    answer=ask()
+                    if repeat>1:
+                        batch = record["calls"][start_index:]
+                        indices = [answer.find(x) for x in expected]
+                        record.setdefault("rounds",[]).append(dict(expected=expected,answer=answer,
+                            ordered=min(indices)>=0 and indices==sorted(indices),seconds=round(monotonic()-tick,3),
+                            total=sum(c["inp"]+c["out"] for c in batch),calls=len(batch)))
+                        record["expected"]=expected
             except Interrupted:
                 session=store.open_session(session.id)
                 record["reopened"]=session.snapshot().compacted_through

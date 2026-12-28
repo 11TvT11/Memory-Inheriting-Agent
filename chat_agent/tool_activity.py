@@ -15,6 +15,7 @@ MAX_TARGET = 120
 MAX_DETAIL = 160
 
 VERBS = {
+    "load_tool_group": "加载工具分类",
     "search_history": "检索历史证据",
     "read_tool_result": "回查原文",
     "read_local_file": "读取文件",

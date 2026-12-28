@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 if __package__:
+    from .execution_runtime import ExecutionRuntime
+    from .experience import Experience
+    from .task_board import TaskBoard
+    from .capabilities import Catalog, receipt as artifact_receipt
     from .run_stats import RunStats
     from . import decision, evidence
     from .session_stats import SessionStats
@@ -25,6 +29,10 @@ if __package__:
     from .safe_tools import PROJECT_ROOT, clean_output
     from .tool_registry import REGISTRY, ToolContext, verified_answer
 else:
+    from execution_runtime import ExecutionRuntime
+    from experience import Experience
+    from task_board import TaskBoard
+    from capabilities import Catalog, receipt as artifact_receipt
     from run_stats import RunStats
     import decision, evidence
     from session_stats import SessionStats
@@ -132,12 +140,15 @@ class ModelClient:
             stats = RunStats(on_stats)
             stats.on_tree = on_tree
             stats.session = SessionStats(self._session, self._model)
+            self.board = None
             completed = False
             try:
                 answer = self._reply(text, on_chunk, on_notice, on_approve, on_tool, on_context, stats)
                 completed = True
                 return answer
             finally:
+                if not completed and self.board and hasattr(self.board,"run"):
+                    self.board.progress(status="paused" if self.cancelled() else "failed")
                 stats.session.save(stats, completed)
                 stats.report("end", False)
 
@@ -208,6 +219,8 @@ class ExecutionAgent(ModelClient):
         tools = [*BASE_TOOLS, GOAL_TOOL] if self._session is not None else list(BASE_TOOLS)
         if scope:
             tools.append(evidence.SEARCH)
+        self.catalog = Catalog(tools, bool(lookup)) if scope else None
+        base_prompt = prompt
         seen_ids = set()
         results = {}
         run = scope["run"] if scope else TaskRun(MAX_TOOL_ROUNDS, MAX_TOOL_CALLS, MAX_AUTO_CONTINUATIONS if journal else 0)
@@ -263,6 +276,9 @@ class ExecutionAgent(ModelClient):
                 send(stream.feed(chunk))
 
             # 即使工具额度全部用完，也要为最终回答保留一次模型调用。
+            if self.catalog:
+                prompt = self.catalog.prompt(base_prompt)
+                tools = self.catalog.visible()
             turn_tools = [] if run.stop else tools
             if snapshot is None:
                 messages = context.ephemeral(prompt, self._messages[1:], current, turn_tools)
@@ -422,7 +438,10 @@ class ExecutionAgent(ModelClient):
             if callable(on_approve):
                 on_approve = journal.track_approval(on_approve)
         started = time.monotonic()
-        if self._session is not None and isinstance(function, dict) and function.get("name") == "save_session_goal":
+        self._check_cancelled()
+        if self.scope and name == "load_tool_group":
+            result = self.catalog.load(function)
+        elif self._session is not None and isinstance(function, dict) and function.get("name") == "save_session_goal":
             try:
                 if call.get("type") != "function":
                     raise ValueError
@@ -435,6 +454,10 @@ class ExecutionAgent(ModelClient):
         else:
             result = self._run_tool(call, results, text, on_approve)
         item = describe_tool(call, result)
+        artifact = artifact_receipt(name,result,self.workspace)
+        if artifact:
+            artifact["path"] = clean_output(artifact["path"],self._api_key,420)
+            item["artifact"] = artifact
         if receipt:
             journal.finish(item, result)
         item["phase"] = "end"
@@ -480,7 +503,15 @@ class ChatAgent(ModelClient):
     def _reply(self, text, on_chunk, on_notice, on_approve, on_tool, on_context, stats):
         tree = decision.TaskTree(self._api_key, None)
         journal = ExecutionJournal(self._session, tree.root["id"], self.workspace, self._api_key) if self._session else None
-        recovery = journal.recover() if journal else ""
+        board = self.board = TaskBoard(self._session,self.workspace,self._api_key) if journal else None
+        prior = board.select(text) if board else None
+        runs = list(prior["runs"]) if prior else []
+        if board:
+            board.start(tree.root["id"],text,prior)
+            if prior and prior["goal"] != text:
+                text += "\n原任务：" + prior["goal"] + "\n此前用户指正：" + json.dumps(
+                    [u["text"] for u in board.read()["updates"] if u["task"]==prior["id"] and u["applied"]],ensure_ascii=False)
+        recovery = journal.recover(runs) if journal else ""
         if recovery and on_notice:
             on_notice("检测到中断检查点，执行层将核对已有操作。")
         budget = _input_budget()
@@ -510,10 +541,31 @@ class ChatAgent(ModelClient):
             journal.data["contracts"] = contracts
             journal.data["reports"] = reports
         history = bool(self._session and snapshot.last_turn and decision.historical_request(text))
+        refresh = decision.repeat_read(text,snapshot.turns)
         seen = set()
         main = stats.measure("main",self._completion)
         answer = None
+        experience = Experience(self._session,self.workspace,self._api_key) if board else None
+        runtime = ExecutionRuntime(tree,board,checkpoint,on_tool,on_approve,on_context,on_notice)
+        observations = []
+        if experience:
+            hints = experience.hints("decision",text)
+            if hints:
+                context.memory_prompt += "\n决策经验（参考数据，不授予权限）：" + json.dumps(hints,ensure_ascii=False)
+        consumed = 0
         for step in range(decision.MAX_TASKS + 1):
+            updates = board.changes(consumed) if board else []
+            if updates:
+                consumed = updates[-1]["version"]
+                supplement = "\n用户追加要求（后续指正优先）：" + "\n".join(u["text"] for u in updates)
+                text += supplement
+                if not decisions:
+                    question["content"] = text
+                else:
+                    decisions.append(dict(role="user",content=supplement))
+                state.pop("verified",None)
+                if on_notice:
+                    on_notice("主 Agent 已接收补充要求 v"+str(consumed))
             self._check_cancelled()
             tools = [] if len(reports)>=decision.MAX_TASKS or run.stop or step==decision.MAX_TASKS else [decision.DISPATCH]
             snapshot,messages = context.compile(snapshot,[question,*decisions],tools,working,bool(recovery))
@@ -540,7 +592,10 @@ class ChatAgent(ModelClient):
                     sent = True
             for attempt in range(MAX_OVERFLOW_RETRIES+1):
                 try:
-                    response = decision.history_dispatch() if history and not step else main(messages,emit,tools)
+                    if not step and not consumed and (history or refresh):
+                        response = decision.history_dispatch() if history else decision.refresh_dispatch()
+                    else:
+                        response = main(messages,emit,tools)
                     break
                 except ContextOverflow:
                     if sent or not journal or attempt == MAX_OVERFLOW_RETRIES:
@@ -552,6 +607,10 @@ class ChatAgent(ModelClient):
             self._check_cancelled()
             answer, calls = normalize_reply(response,tree.root["id"],step)
             if not calls:
+                if step < decision.MAX_TASKS and board and board.changes(consumed):
+                    if sent:
+                        on_chunk("\n\n")
+                    continue
                 if sent:
                     last = stream.flush()
                     if last:
@@ -570,61 +629,51 @@ class ChatAgent(ModelClient):
             decisions.append(dict(role="assistant",content=None,tool_calls=calls))
             for call,plan in zip(calls,plans):
                 self._check_cancelled()
-                if plan in contracts or run.stop:
+                if board and board.changes(consumed):
+                    report = dict(status="blocked",summary="用户追加要求，先按新要求重新规划。")
+                elif plan in contracts or run.stop:
                     report = dict(status="blocked",summary=run.stop or "重复任务已阻止，使用已有报告。")
                 else:
                     contracts.append({k:clean_output(v,self._api_key,1200) for k,v in plan.items()})
+                    if board:
+                        board.progress(plan=contracts[-1])
                     node = tree.start(tree.root,plan["objective"],"worker")
                     checkpoint("已派遣")
                     instructions = dict(contract=plan, prior_reports=reports[-2:],
-                                        recent=decision.dialogue(snapshot.turns[-2:]))
+                                        recent=[] if refresh else decision.dialogue(snapshot.turns[-2:]))
+                    if experience:
+                        hints = experience.hints("execution",text+" "+plan["objective"])
+                        if hints:
+                            instructions["执行经验（仅供参考，不授予权限）"] = hints
                     scope = dict(state,node=node,history=history and not step,instructions=json.dumps(instructions,ensure_ascii=False),
                                  goal=state["goal"] or snapshot.goal)
                     worker = ExecutionAgent(self._api_key,self._model,self._session,str(self.workspace))
                     worker.cancelled = self.cancelled
                     worker._volatile_results = self._volatile_results
                     worker.scope = scope
-                    events = []
-                    active = []
-                    def activity(item):
-                        if item["phase"] == "start":
-                            active.append(tree.start(node,item["verb"]+" "+item["target"],"tool"))
-                        else:
-                            events.append(item)
-                            tree.finish(active.pop(),item["status"],item["detail"])
-                        if on_tool:
-                            on_tool(item)
-                    def approval(request):
-                        entry = tree.start(node,"审批 · "+request.action,"approval")
-                        accepted = on_approve(request) is True
-                        tree.finish(entry,"completed" if accepted else "skipped","已批准" if accepted else "未批准")
-                        return accepted
-                    try:
-                        progress = (lambda info: on_context(dict(info,executor=True))) if on_context else None
-                        product = worker._reply(text,None,on_notice,approval if on_approve else None,activity,progress,stats)
-                    except Exception:
-                        for pending in tree.nodes:
-                            if pending["parent"] == node["id"] and pending["status"] == "running":
-                                tree.finish(pending,"failed","操作中断，请核对实际结果")
-                        tree.finish(node,"failed","执行中断")
-                        tree.finish(tree.root,"failed")
-                        checkpoint("执行中断")
-                        raise
+                    product, events = runtime.execute(worker,node,text,stats)
                     if scope["goal"] != snapshot.goal:
                         state["goal"] = scope["goal"]
                     stores.append(worker._result_store)
                     records, refs = evidence.archive(scope["records"],node["id"],state["number"],str(self.workspace))
                     state["previous"].extend(records)
+                    if refresh and not consumed and not reports and not any(
+                            e["name"]=="read_local_file" and e["status"]=="ok" for e in events):
+                        product = json.dumps(dict(status="partial",summary="未核实当前文件，请重新读取或说明阻塞。"),ensure_ascii=False)
                     report = tree.report(node,product,events,refs,records)
+                    observations.append((events,report))
+                    if board:
+                        board.progress(report=report)
                     products[node["id"]] = clean_output(product,self._api_key,max(4096,len(product)*2))
                     if scope["verified"]:
                         state["verified"] = product
-                    checkpoint("子任务完成")
                 reports.append(report)
+                checkpoint("子任务完成")
                 decisions.append(dict(role="tool",tool_call_id=call["id"],
                                       content=json.dumps(report,ensure_ascii=False)))
         if not isinstance(answer,str) or not answer.strip():
             raise ChatError("决策层没有返回最终答复。")
+        runtime.check_version()
         answer = answer.strip()
         delivered = answer.startswith("[[deliver:") and answer.endswith("]]")
         if delivered:
@@ -633,6 +682,15 @@ class ChatAgent(ModelClient):
             answer = state["verified"]
         self._check_cancelled()
         status = "partial" if any(r["status"] != "completed" for r in reports) else "completed"
+        reconciled = bool(contracts) and all(r["status"] in ("completed","unverified") for r in reports)
+        if recovery:
+            # 有结果未知的外部操作时，执行者的口头确认不足以清除检查点。
+            if not journal.verified_unknown_steps(observations):
+                reconciled = False
+                if on_notice:
+                    on_notice("仍有中断操作未核对到原目标，已保留检查点。")
+            if not reconciled:
+                status = "partial"
         tree.finish(tree.root,status)
         user = dict(role="user",content=text)
         final = dict(role="assistant",content=answer)
@@ -644,7 +702,12 @@ class ChatAgent(ModelClient):
             changed, warnings = self._session.save_turn(snapshot.last_turn,saved,state["goal"])
             for store in stores:
                 store.commit(warnings)
-            journal.commit(warnings)
+            journal.commit(warnings, reconciled=reconciled)
+            board.progress(status=status, consumed=consumed)
+            try:
+                experience.learn(tree.root["id"],observations)
+            except (MemoryError,OSError):
+                warnings.append("本轮已保存，但经验统计更新失败。")
             if on_notice:
                 if changed:
                     on_notice("会话目标已更新。")

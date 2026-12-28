@@ -15,6 +15,7 @@ class ExecutionJournal:
         self.directory = session.path / "executions"
         self.path = self.directory / (turn_id + ".pending")
         self.previous = []
+        self.unknown_steps = []
         self.secret = secret
         self.data = {"workspace": self._clean(str(workspace)), "steps": []}
 
@@ -23,19 +24,23 @@ class ExecutionJournal:
             text = text.replace(self.secret, "[已隐藏]")
         return SECRET.sub("[已隐藏]", text)
 
-    def recover(self):
+    def recover(self, runs=None):
         try:
             if not _local_entry(self.directory, stat.S_ISDIR, optional=True):
                 return ""
             self.previous = sorted(p for p in self.directory.iterdir()
-                                   if re.fullmatch(r"[0-9a-f]{32}\.pending", p.name))
+                                   if (runs is None or p.stem in runs) and re.fullmatch(r"[0-9a-f]{32}\.pending", p.name))
             if not self.previous:
                 return ""
+            selected = []
             lines = []
             for path in self.previous:
                 if _local_entry(path, stat.S_ISREG).st_size > 1024 * 1024:
                     raise ValueError()
                 data = json.loads(path.read_text(encoding="utf-8"))
+                if data["workspace"] != self.data["workspace"]:
+                    continue
+                selected.append(path)
                 lines.append("工作区 " + data["workspace"])
                 point = data.get("checkpoint")
                 if data.get("tree"):
@@ -45,14 +50,40 @@ class ExecutionJournal:
                 if point:
                     lines.append("中断检查点 " + json.dumps(point, ensure_ascii=False)[:1400])
                 for step in data["steps"]:
+                    if step["status"]=="unknown":
+                        self.unknown_steps.append(step)
                     lines.append(f"{step['name']} {step['target']} [{step['status']}] {step.get('job_id', '')}")
                 if point and point.get("result_ids"):
                     lines.append("可回查原文编号：" + ", ".join(point["result_ids"][-6:]))
+            self.previous = selected
+            if not selected:
+                return ""
             return self._clean("有未归档的工具操作，请先核对实际结果，勿直接重复执行。"
                                "unknown 表示结果未知。详见会话 executions 目录。\n"
                                + "\n".join(lines)[-1800:])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise MemoryError("无法读取中断记录，请检查会话 executions 目录。") from None
+
+    def verified_unknown_steps(self, observations):
+        """逐个匹配未决操作，读取其他文件或检索历史不能证明原文件已经核对。"""
+        events = [event for batch, _ in observations for event in batch
+                  if event["status"] == "ok" and event["name"] != "load_tool_group"]
+        for step in self.unknown_steps:
+            target = step["target"]
+            # 项目测试固定在当前工作区执行，没有单独的目标文件。
+            if step["name"] == "run_project_tests":
+                if not any(e["name"] == "run_project_tests" for e in events):
+                    return False
+                continue
+            if not target or target.endswith("…"):
+                return False
+            if step["name"] == "edit_code":
+                if not any(e["name"] == "read_local_file" and e["target"] == target for e in events):
+                    return False
+            elif not any(e["target"] == target and e["name"] in (step["name"], "run_cli", "read_local_file")
+                         for e in events):
+                return False
+        return True
 
     def checkpoint(self, reason, task, goal, working, run):
         """保存恢复所需的目标、进度和操作定位信息，不保存工具正文或审批权限。"""
@@ -95,14 +126,14 @@ class ExecutionJournal:
             step["job_id"] = job_id
         self._save()
 
-    def commit(self, warnings):
+    def commit(self, warnings, reconciled=True):
         # 完整对话已保存本轮成功的调用，保留先前中断的记录以便核查。
         try:
             if "checkpoint" in self.data:
                 self.path.rename(self.path.with_suffix(".completed"))
             elif self.data["steps"]:
                 self.path.unlink()
-            for path in self.previous:
+            for path in self.previous if reconciled else ():
                 path.rename(path.with_suffix(".recovered"))
         except OSError:
             warnings.append("对话已保存，但执行记录未清理，下轮请核对是否已完成。")
