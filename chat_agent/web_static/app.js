@@ -83,7 +83,7 @@
   }
 
   function canChat() {
-    return state.configured === true && !sessionLocked();
+    return state.configured === true && !state.watching && !sessionLocked();
   }
 
   function syncControls() {
@@ -96,7 +96,7 @@
     ui.retry.disabled = locked;
     for (const button of ui.sessionList.querySelectorAll('button')) button.disabled = locked;
     ui.input.disabled = state.configured !== true;
-    const adding = Boolean(state.stream && currentRun);
+    const adding = Boolean((state.stream || state.watching) && currentRun);
     ui.input.readOnly = locked && !adding;
     ui.input.placeholder = adding ? '补充本次任务的要求…' : '输入消息…';
     byId('update-line').hidden = !adding;
@@ -652,6 +652,13 @@
   });
 
   function setConversation(data) {
+    if (state.watching) {
+      state.watching=false;
+      watched=null;
+      currentRun=null;
+      stopTask.hidden=true;
+      closeApproval();
+    }
     chosen=null;
     reloadBoard();
     showSessionTotals(data?.session_totals);
@@ -903,7 +910,7 @@
 
   async function sendMessage() {
     const text = ui.input.value.trim();
-    if (state.stream && currentRun) return submitUpdate('note');
+    if ((state.stream || state.watching) && currentRun) return submitUpdate('note');
     if (!text || !canChat()) return;
     const draftId = currentId();
     state.stream = true;
@@ -995,6 +1002,9 @@
           }
           case 'approval':
             showApproval(event);
+            break;
+          case 'approval_decided':
+            if(state.approval?.id===event.id) closeApproval();
             break;
           case 'approval_expired':
             if (state.approval?.id === event.id) {
@@ -1188,7 +1198,7 @@
       element('small','v'+u.version+' · '+(u.applied?'已送达':'待处理'),summary);
       element('p',u.text,summary);
     }
-    if (!state.stream && (selected.status!=='completed' || updates.some(u=>!u.applied))) {
+    if (!state.stream && !state.watching && (selected.status!=='completed' || updates.some(u=>!u.applied))) {
       action(summary,'继续此任务',()=>{
         ui.input.value = '继续任务 #'+selected.id+' '+ui.input.value;
         ui.input.dispatchEvent(new Event('input'));
@@ -1313,5 +1323,122 @@
   byId('library-close').onclick=()=>byId('library').close();
   for (const tab of byId('library-tabs').children) tab.onclick=()=>{role=tab.dataset.role;displayLibrary();};
 
-  void loadSessions();
+  // 仅电脑管理共享入口，配对后的设备共用同一套对话和审批接口。
+  const onComputer = location.hostname==='127.0.0.1';
+  const shareDialog = byId('phone');
+  let pairingBusy=false, pairingVersion=0;
+  async function pairing(json) {
+    // 用户操作可以抢先于后台刷新，旧响应不能覆盖关闭后的状态。
+    if (!onComputer || (pairingBusy && !json)) return;
+    const version=++pairingVersion;
+    pairingBusy=true;
+    if (json) byId('phone-start').disabled=byId('phone-stop').disabled=true;
+    try {
+      const {addresses,sharing} = await request('/api/sharing',{json});
+      if (version!==pairingVersion) return;
+      byId('phone-badge').textContent=sharing?(sharing.paired?'已配对':'已开启'):'↗';
+      byId('phone-setup').hidden=!!sharing;
+      byId('phone-info').hidden=!sharing;
+      byId('phone-error').textContent='';
+      if (!sharing) {
+        const select=byId('phone-address'), previous=select.value;
+        select.replaceChildren();
+        for (const address of addresses) select.add(new Option(address,address));
+        if(addresses.includes(previous)) select.value=previous;
+        byId('phone-start').disabled=!addresses.length;
+        if (!addresses.length) byId('phone-error').textContent='没有检测到局域网 IPv4 地址，请连接 Wi-Fi 或有线网络。';
+      } else {
+        byId('phone-url').textContent=sharing.url;
+        byId('phone-fingerprint').textContent=sharing.fingerprint;
+        const expired=sharing.locked||!sharing.seconds;
+        byId('phone-code').textContent=expired?'已失效':sharing.paired?'已连接':sharing.pin;
+        byId('phone-expiry').textContent=expired?'请关闭共享后重新开启。':sharing.paired?
+          '登录有效期还剩约 '+Math.ceil(sharing.seconds/60)+' 分钟。':'一次性配对码还剩 '+sharing.seconds+' 秒。';
+      }
+    } catch(error) {
+      if (version===pairingVersion) byId('phone-error').textContent=messageFor(error,'无法更新共享状态。');
+    } finally {
+      if (version===pairingVersion) {
+        pairingBusy=false;
+        byId('phone-stop').disabled=false;
+        byId('phone-start').disabled=!byId('phone-address').options.length;
+      }
+    }
+  }
+  byId('phone-open').hidden=!onComputer;
+  byId('phone-open').onclick=()=>{shareDialog.showModal();void pairing();};
+  byId('phone-start').onclick=()=>pairing({action:'start',address:byId('phone-address').value});
+  byId('phone-stop').onclick=()=>pairing({action:'stop'});
+  byId('phone-close').onclick=()=>shareDialog.close();
+  if (onComputer) void pairing();
+
+  // 另一个页面可以中途加入，不重复提交原始消息。任务结束后从正式存档替换临时显示。
+  let watched=null, liveRevision=-1, polling=false, liveSession=null;
+  byId('live-open').onclick=()=>{if(liveSession) void navigateTo(liveSession);};
+  async function syncLive() {
+    if (polling || document.hidden || state.busy || state.stream || state.deletion || state.dialog) return;
+    polling=true;
+    const id=currentId();
+    try {
+      const data=await request('/api/live');
+      if (id!==currentId() || state.stream || state.busy || state.dialog || state.deletion) return;
+      const changed=liveRevision!==data.revision;
+      liveRevision=data.revision;
+      liveSession=data.session;
+      byId('live-banner').hidden=!data.running;
+      byId('live-open').hidden=id===data.session;
+      if (data.running) {
+        byId('live-label').textContent='会话 '+data.session+' · '+(data.approval?'等待审批':data.activity)+' · '+data.elapsed+' 秒';
+      }
+      if (changed && data.session) void refreshSessions();
+      if (data.running && !id && !onComputer && !ui.input.value) {
+        await navigateTo(data.session);
+        return;
+      }
+      if (data.running && data.session===id) {
+        if (!watched || watched.run!==data.run) {
+          addMessage('user',data.question);
+          watched={run:data.run,reply:addMessage('assistant',''),updated:0};
+          watched.tree=executionTree(watched.reply.message);
+          currentRun=data.run;
+          state.watching=true;
+          stopTask.disabled=false;
+          renderConversation();
+          scrollToEnd();
+        }
+        const follow=isAtEnd();
+        if (data.tree?.length>1) data.tree.forEach(watched.tree);
+        watched.reply.body.textContent=data.answer||data.activity+'…';
+        if (follow) scrollToEnd();
+        if (data.context) showContext(data.context);
+        if (data.stats) showStats(data.stats);
+        if (Date.now()-watched.updated>2500) {watched.updated=Date.now();reloadBoard();}
+        if (state.approval && state.approval.id!==data.approval?.id) closeApproval();
+        if (data.approval && !state.approval) showApproval(data.approval);
+        syncControls();
+      } else if (watched || (changed && data.session===id && !data.running)) {
+        watched=null;
+        state.watching=false;
+        currentRun=null;
+        stopTask.hidden=true;
+        closeApproval();
+        syncControls();
+        if (id) await navigateTo(id);
+        if (data.error && id===data.session) setText(ui.error,data.error);
+      }
+    } catch(error) {
+      if (state.watching || !onComputer) {
+        byId('live-banner').hidden=false;
+        byId('live-open').hidden=true;
+        byId('live-label').textContent='连接已断开，正在重试。登录过期时请刷新网页。';
+      }
+    } finally {polling=false;}
+  }
+  setInterval(()=>{
+    if (shareDialog.open && !byId('phone-info').hidden) void pairing();
+    void syncLive();
+  },1500);
+  document.addEventListener('visibilitychange',()=>void syncLive());
+
+  void loadSessions().then(syncLive);
 })();

@@ -1,4 +1,4 @@
-"""仅监听本机回环地址的网页界面。使用 python -m chat_agent.web 启动。"""
+"""本机网页界面和可选的局域网配对入口。使用 python -m chat_agent.web 启动。"""
 
 import argparse
 import json
@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import secrets
+import subprocess
+from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import stat
@@ -21,7 +23,7 @@ from .memory import TURN_FILE, MemoryError, MemoryStore, SessionBusy
 from .safe_tools import PROJECT_ROOT
 from .session_stats import SessionStats
 from .tool_registry import verified_answer
-from . import logsetup, tool_activity
+from . import logsetup, tool_activity, lan
 
 log = logging.getLogger("chat_agent.web")
 
@@ -104,6 +106,7 @@ class BrowserApprovals:
                                 ticket[:8], request.action, monotonic() - started)
                     return False
                 if signal.wait(min(remaining, 1)):
+                    emit("approval_decided", id=ticket)
                     log.info("审批结果 [%s] %s：%s（等待 %.0f 秒）", ticket[:8], request.action,
                              "已批准" if entry["approved"] else "已拒绝", monotonic() - started)
                     return entry["approved"]
@@ -139,12 +142,23 @@ class WebServer(ThreadingHTTPServer):
         self.approvals = BrowserApprovals()
         self.chat_lock = Lock()
         self.active_run = None
+        self.sharing = lan.Sharing()
+        self.live = lan.Live()
+
+    def server_close(self):
+        if hasattr(self,"sharing"):
+            self.sharing.stop()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
     def setup(self):
+        self.site = self.server
+        self.remote = isinstance(self.site,lan.LanServer)
+        if self.remote:
+            self.server = self.site.owner
         self.request.settimeout(15)
         super().setup()
 
@@ -158,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin" if self.remote else "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
@@ -168,16 +182,56 @@ class Handler(BaseHTTPRequestHandler):
         self._headers(status, "application/json", len(body))
         self.wfile.write(body)
 
-    def _authorize(self, *, mutate=False):
-        if self.headers.get_all("Host") != [self.server.host_header] or self.headers.get("Sec-Fetch-Site") == "cross-site":
-            self._json(403, {"error": "仅允许从当前本机地址访问。"})
+    def _paired(self):
+        try:
+            cookies = SimpleCookie(self.headers.get("Cookie",""))
+            return self.site.valid(cookies["__Host-vct"].value)
+        except (KeyError,CookieError):
             return False
+
+    def _pair(self, mutate):
+        if not mutate and self.path=="/styles.css":
+            return True
+        if mutate and self.path=="/pair" and self.headers.get_all("Origin")==[self.site.origin]:
+            lengths = self.headers.get_all("Content-Length") or []
+            if (len(lengths)==1 and lengths[0]=="13" and not self.headers.get("Transfer-Encoding")
+                    and self.headers.get_content_type()=="application/x-www-form-urlencoded"):
+                body = self.rfile.read(13)
+                if re.fullmatch(b"code=[0-9]{8}",body):
+                    cookie = self.site.login(body[5:].decode("ascii"))
+                    if cookie:
+                        self.send_response(303)
+                        self.send_header("Location","/")
+                        self.send_header("Cache-Control","no-store")
+                        self.send_header("Set-Cookie",f"__Host-vct={cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200")
+                        self.end_headers()
+                        return False
+        if self.path in ("/","/pair"):
+            page = (STATIC/"pair.html").read_text(encoding="utf8")
+            message = "配对码无效或已过期，请在电脑上重新开启共享。" if mutate else ""
+            body = page.replace("__MESSAGE__",message).encode()
+            self._headers(403 if mutate else 200,"text/html",len(body))
+            self.wfile.write(body)
+        else:
+            self._json(401,{"error":"手机未配对或登录已过期，请重新登录。"})
+        return False
+
+    def _authorize(self, *, mutate=False):
+        if self.headers.get_all("Host") != [self.site.host_header] or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self._json(403, {"error": "访问地址不匹配。"})
+            return False
+        if self.remote:
+            if not self._paired():
+                return self._pair(mutate)
+            if self.path=="/api/sharing":
+                self._json(403,{"error":"请在电脑端管理配对。"})
+                return False
         if not self.path.startswith("/api/"):
             return True
         tokens = self.headers.get_all("X-Agent-Token") or []
         valid_token = len(tokens) == 1 and secrets.compare_digest(tokens[0].encode("utf-8"), self.server.token.encode("ascii"))
         origins = self.headers.get_all("Origin") or []
-        if not valid_token or (origins != [self.server.origin] and (mutate or origins)):
+        if not valid_token or (origins != [self.site.origin] and (mutate or origins)):
             self._json(403, {"error": "页面会话已失效或请求来源不受信任，请刷新本机页面。"})
             return False
         return True
@@ -232,6 +286,12 @@ class Handler(BaseHTTPRequestHandler):
             self._headers(204, "text/plain", 0)
             return
         try:
+            if self.path=="/api/live":
+                self._json(200,self.server.live.view(self.server.approvals))
+                return
+            if self.path=="/api/sharing":
+                self._json(200,self.server.sharing.info())
+                return
             if self.path == "/api/sessions":
                 self._json(200, {"sessions": self.server.store.list_sessions(), "model": self.server.model,
                                  "configured": bool(self.server.api_key),
@@ -272,7 +332,27 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError):
             self._json(400, {"error": "请求格式无效或超过大小限制。"})
             return
+        # 手机上传期间可能已关闭共享或登录到期，执行操作前再次确认。
+        if self.remote and not self._paired():
+            self._json(401, {"error": "配对已失效，本次操作未执行。"})
+            return
         try:
+            if self.path=="/api/sharing":
+                try:
+                    if data=={"action":"stop"}:
+                        self.server.sharing.stop()
+                    elif data.get("action")=="start":
+                        self.server.sharing.start(self.server,data.get("address"),Handler)
+                    else:
+                        raise ValueError()
+                except ValueError:
+                    self._json(400,{"error":"请先关闭已有共享，再选择当前电脑的局域网地址。"})
+                    return
+                except (OSError,subprocess.SubprocessError):
+                    self._json(503,{"error":"无法启动 HTTPS，请检查 OpenSSL、网卡地址和端口占用。"})
+                    return
+                self._json(200,self.server.sharing.info())
+                return
             if self.path == "/api/sessions":
                 if not self.server.chat_lock.acquire(blocking=False):
                     self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
@@ -424,15 +504,26 @@ class Handler(BaseHTTPRequestHandler):
             self.server.chat_lock.release()
             raise
 
+        run_id = secrets.token_hex(16)
+        self.server.live.start(session_id,run_id,text)
+        connected = True
         def emit(kind, **data):
+            nonlocal connected
+            self.server.live.emit(kind,data)
+            if not connected or (self.remote and not self._paired()):
+                return
             line = json.dumps({"type": kind, **data}, ensure_ascii=False) + "\n"
             detail = data.get("verb") or data.get("action") or ""
             if detail:
                 log.debug("→ %s %s", kind, detail)
             else:
                 log.debug("→ %s", kind)
-            self.wfile.write(line.encode("utf-8"))
-            self.wfile.flush()
+            try:
+                self.wfile.write(line.encode("utf-8"))
+                self.wfile.flush()
+            except OSError:
+                # 手机锁屏或网页断开后，执行和审批仍由服务端持有。
+                connected = False
 
         started = monotonic()
         log.info("=== 会话 %s 收到消息（%d 字），开始处理", session_id, len(text))
@@ -441,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
             agent = self.server.agent_factory(self.server.api_key, self.server.model, session=session)
             options = {}
             if isinstance(agent, ChatAgent):
-                run_id, cancel = secrets.token_hex(16), Event()
+                cancel = Event()
                 self.server.active_run = (session_id, run_id, cancel)
                 agent.cancelled = cancel.is_set
                 options["on_context"] = lambda info: emit("context", run=run_id, **info)
@@ -461,8 +552,7 @@ class Handler(BaseHTTPRequestHandler):
                          session_id, monotonic() - started, len(answer))
                 emit("done", text=answer)
         except OSError:
-            # 浏览器关闭后清除待处理的审批，默认拒绝执行。
-            log.info("会话 %s 的连接已断开（用时 %.1f 秒），本轮中止", session_id, monotonic() - started)
+            emit("error",text="连接或本地操作异常，请核对任务板。")
         except Exception:
             log.exception("会话 %s 的网页请求异常终止（用时 %.1f 秒）", session_id, monotonic() - started)
             try:
@@ -470,12 +560,13 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         finally:
+            self.server.live.finish()
             self.server.active_run = None
             self.server.chat_lock.release()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="启动仅可本机访问的 Agent 聊天界面。")
+    parser = argparse.ArgumentParser(description="启动本地 Agent，可从网页开启手机配对。")
     parser.add_argument("--port", type=int, default=PORT, help=f"本地端口（默认 {PORT}）")
     parser.add_argument("--verbose", action="store_true", help="把流式事件和工具细节也打印到控制台")
     args = parser.parse_args()

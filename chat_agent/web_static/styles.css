@@ -623,3 +623,19 @@ button:disabled { cursor: not-allowed; }
   .examples {margin-top:1.65rem}
 }
 @media(prefers-reduced-motion:reduce){.examples button{transition:none}}
+/* 手机配对卡片与远端进度条 */
+#phone-open {margin-top:-1.4rem}
+#phone-badge {font-size:.7rem}
+#phone-address {display:block;margin:.65rem 0;padding:.6rem;background:white;border:1px solid var(--line);border-radius:.5rem}
+#phone-url,#phone-fingerprint {display:block;overflow-wrap:anywhere;user-select:all}
+#phone-fingerprint {font-size:.8rem;line-height:1.5}
+#phone-code {letter-spacing:.18em;font-size:1.75rem;margin-top:1rem}
+#phone-start,.pair-page button {background:var(--ink);color:white;padding:.7rem 1rem}
+.pair-page {min-height:100dvh;display:grid;place-items:center;background:radial-gradient(#726d4a35 .85px,transparent 1px) center/18px 18px}
+.pair-page form {width:min(90%,23rem);padding:2rem 1.5rem}
+.pair-page input {font:600 1.45rem monospace;letter-spacing:.25rem;width:100%;padding:.8rem;border-radius:.6rem;border:1px solid #cbbf7f}
+.pair-page [role=alert] {color:var(--danger)}
+.pair-page button:hover {color:white}
+#live-banner {display:flex;justify-content:space-between;gap:.6rem;align-items:center;background:#ffefac;padding:.5rem .85rem;font-size:.83rem}
+#live-label {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#live-open {flex:none;border:0;background:transparent;color:var(--accent);font-weight:600}

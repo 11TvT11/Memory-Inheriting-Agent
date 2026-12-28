@@ -29,6 +29,7 @@
         新建会话
       </button>
       <button class="library-open" id="library-open" type="button"><span aria-hidden="true">✳</span> 经验中心 <span>↗</span></button>
+      <button class="library-open" id="phone-open" type="button" hidden><span aria-hidden="true">▯</span> 手机连接 <span id="phone-badge">↗</span></button>
       <nav class="history" aria-labelledby="history-title">
         <h2 id="history-title">历史会话</h2>
         <p class="history-hint" id="history-hint">正在读取会话…</p>
@@ -57,6 +58,7 @@
         </div>
       </header>
 
+      <div id="live-banner" hidden><span id="live-label"></span><button type="button" id="live-open">查看任务</button></div>
       <div id="connection-panel" class="connection-panel" hidden>
         <p id="connection-message" role="status"></p>
         <button id="retry-sessions" type="button" class="text-button" hidden>重新连接</button>
@@ -142,6 +144,25 @@
       <div class="board-caption">任务记录</div>
       <div id="task-list"></div>
     </aside>
+    <dialog class="paper-dialog" id="phone">
+      <header><h2>手机连接</h2><button id="phone-close" type="button" aria-label="关闭配对窗口">×</button></header>
+      <p>手机和电脑连接同一局域网。登录后可查看全部会话、发送消息、审批操作和管理文件。仅在可信网络中开启。</p>
+      <div id="phone-setup">
+        <label for="phone-address">电脑的局域网地址</label>
+        <select id="phone-address"></select>
+        <button type="button" id="phone-start">开启局域网访问</button>
+      </div>
+      <section id="phone-info" hidden>
+        <p>在手机浏览器打开以下网址</p>
+        <strong id="phone-url"></strong>
+        <p>临时证书由本机签发。请核对下方 SHA-256 指纹，无法核对时请勿输入配对码。</p>
+        <code id="phone-fingerprint"></code>
+        <div id="phone-code"></div>
+        <p id="phone-expiry"></p>
+        <button type="button" id="phone-stop">关闭共享并退出手机</button>
+      </section>
+      <p id="phone-error" role="alert"></p>
+    </dialog>
     <dialog class="paper-dialog" id="library">
       <header><h2>经验中心</h2><button type="button" id="library-close" aria-label="关闭经验中心">×</button></header>
       <p>只在当前工作区共享。候选经验净成功 3 次或经你确认才会使用。连续失败 2 次或 30 天未验证会失效。</p>
