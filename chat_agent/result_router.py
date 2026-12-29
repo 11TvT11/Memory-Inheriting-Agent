@@ -115,6 +115,7 @@ class ResultRouter:
         self.budget = budget
         self.notify = notify
         self.calls = 0
+        self.max_calls = MAX_CHILD_CALLS
         self.available = budget
 
     def _analyze(self, name, text, mode):
@@ -125,7 +126,7 @@ class ResultRouter:
         parts = 0
         # 大材料按字符分片，并检查序列化后的实际估算量，给摘要输出预留空间。
         while offset < len(text):
-            if self.calls >= MAX_CHILD_CALLS or parts >= MAX_PARTS:
+            if self.calls >= self.max_calls or parts >= MAX_PARTS:
                 # 明示覆盖范围，避免把只看过前几片的结论误报为全文结论。
                 previous["partial"] = True
                 previous["complete"] = False
@@ -208,7 +209,7 @@ class ResultRouter:
             if estimate_tokens(stats) <= 1800 and not contains_secret(stats, self.store.secret):
                 view["full_table_stats"] = projected["full_table_stats"]
                 mode = "extract"
-        if mode in ("delegate", "split") and self.calls < MAX_CHILD_CALLS:
+        if mode in ("delegate", "split") and self.calls < self.max_calls:
             if self.notify:
                 self.notify(f"自动压缩：只读子 Agent 正在整理 {name} 的结果（约 {size:,} token）。")
             try:

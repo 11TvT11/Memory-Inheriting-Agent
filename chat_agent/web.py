@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 from .experience import Experience
 from .task_board import TaskBoard
+from .runtime import Runtime
 from .agent import DEFAULT_MODEL, ChatAgent, ChatError, context_usage
 from .memory import TURN_FILE, MemoryError, MemoryStore, SessionBusy
 from .safe_tools import PROJECT_ROOT
@@ -30,7 +31,7 @@ log = logging.getLogger("chat_agent.web")
 HOST = "127.0.0.1"
 PORT = 8765
 STATIC = Path(__file__).with_name("web_static")
-SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop|board|experience))?")
+SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop|board|experience|live|events|workflows))?")
 APPROVAL_ROUTE = re.compile(r"/api/approvals/([a-f0-9]{32})")
 ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
 MAX_MESSAGE = 20_000
@@ -141,13 +142,13 @@ class WebServer(ThreadingHTTPServer):
         self.agent_factory = agent_factory
         self.approvals = BrowserApprovals()
         self.chat_lock = Lock()
-        self.active_run = None
+        self.runtime = Runtime(self)
         self.sharing = lan.Sharing()
-        self.live = lan.Live()
 
     def server_close(self):
         if hasattr(self,"sharing"):
             self.sharing.stop()
+            self.runtime.close()
         super().server_close()
 
 
@@ -287,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if self.path=="/api/live":
-                self._json(200,self.server.live.view(self.server.approvals))
+                self._json(200,self.server.runtime.view())
                 return
             if self.path=="/api/sharing":
                 self._json(200,self.server.sharing.info())
@@ -298,15 +299,27 @@ class Handler(BaseHTTPRequestHandler):
                                  "default_workspace": str(PROJECT_ROOT)})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
-            if match and match[2] in ("board","experience"):
+            if match and match[2]=="live":
+                self._json(200,self.server.runtime.view(match[1]))
+                return
+            if match and match[2] in ("board","experience","events","workflows"):
                 session = self.server.store.open_session(match[1])
                 workspace = session.info()["workspace"]
-                if match[2]=="board":
-                    board = TaskBoard(session,workspace)
-                    if not self.server.active_run:
-                        board.import_pending()
+                if match[2]=="events":
+                    payload = dict(events=TaskBoard(session,workspace).db.events())
+                elif match[2]=="workflows":
+                    payload = dict(items=Experience(session,workspace).workflows())
+                elif match[2]=="board":
+                    board = TaskBoard(session,workspace,self.server.api_key)
+                    if not self.server.runtime.active(session.id):
+                        try:
+                            with session.turn_lock():
+                                board.reconcile()
+                                board.import_pending()
+                        except SessionBusy:
+                            pass
                     payload = board.read()
-                    active = self.server.active_run
+                    active = self.server.runtime.active(match[1])
                     if not active or active[0]!=session.id:
                         for task in payload["tasks"]:
                             if task["status"]=="running":
@@ -380,16 +393,21 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(409, {"error": "此次审批已过期或已经处理。"})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
-            if match and match[2] in ("board","experience"):
+            if match and match[2] in ("board","experience","workflows"):
                 session = self.server.store.open_session(match[1])
                 workspace = session.info()["workspace"]
+                if match[2]=="workflows":
+                    library = Experience(session,workspace,self.server.api_key)
+                    library.vote(data.get("id"),data.get("approved"))
+                    self._json(200,{"items":library.workflows()})
+                    return
                 if match[2]=="experience":
                     library = Experience(session,workspace,self.server.api_key)
                     library.edit(data)
                     self._json(200,{"items":library.list()})
                     return
                 board = TaskBoard(session,workspace,self.server.api_key)
-                active = self.server.active_run
+                active = self.server.runtime.active(match[1])
                 if data.get("run") and (not active or active[:2]!=(session.id,data["run"])):
                     self._json(409,{"error":"本次运行已结束，请重新选择任务。"})
                     return
@@ -412,7 +430,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._mutate_session(match[1], match[2], data)
                 return
             if match and match[2] == "stop":
-                active = self.server.active_run
+                active = self.server.runtime.active(match[1])
                 if active and active[:2] == (match[1], data.get("run")):
                     active[2].set()
                     self._json(200, {"ok": True})
@@ -421,14 +439,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if match and match[2] == "chat":
                 text = data.get("text")
-                if (data.keys() != {"text"} or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_MESSAGE
+                if (set(data)-{"text","limits","background"} or type(data.get("background",False)) is not bool or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_MESSAGE
                         or re.search(r"[\ud800-\udfff]", text)):
                     self._json(400, {"error": f"请输入 1 到 {MAX_MESSAGE} 字的消息。"})
                     return
                 if not self.server.api_key:
                     self._json(503, {"error": "尚未配置 DeepSeek API 密钥，请设置后重启网页服务。"})
                     return
-                self._chat(match[1], text.strip())
+                limits = data.get("limits",{})
+                bounds = {"tokens":10000000,"requests":1000,"seconds":86400,"parallel":3}
+                if not isinstance(limits,dict) or any(k not in bounds or type(v)!=int or not 1<=v<=bounds[k]
+                                                     for k,v in limits.items()):
+                    self._json(400,{"error":"请检查任务预算。"})
+                    return
+                self._chat(match[1], text.strip(),limits,data.get("background",False))
                 return
         except SessionBusy as exc:
             self._json(409, {"error": str(exc)})
@@ -483,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
             return
         try:
+            if self.server.runtime.active(session_id):
+                raise SessionBusy("请等当前会话完成后再操作。")
             if action == "branch":
                 branch = self.server.store.branch_session(session_id)
                 status, payload = 201, self._session_payload(branch)
@@ -493,76 +519,24 @@ class Handler(BaseHTTPRequestHandler):
             self.server.chat_lock.release()
         self._json(status, payload)
 
-    def _chat(self, session_id, text):
-        if not self.server.chat_lock.acquire(blocking=False):
-            self._json(409, {"error": "另一个回复仍在生成，请稍候。"})
+    def _chat(self, session_id, text, limits, background):
+        with self.server.chat_lock:
+            job = self.server.runtime.submit(session_id,text,limits)
+        if background:
+            job.detached.set()
+            self._json(202,dict(run=job.key))
             return
-
         try:
-            session = self.server.store.open_session(session_id)
-        except Exception:
-            self.server.chat_lock.release()
-            raise
-
-        run_id = secrets.token_hex(16)
-        self.server.live.start(session_id,run_id,text)
-        connected = True
-        def emit(kind, **data):
-            nonlocal connected
-            self.server.live.emit(kind,data)
-            if not connected or (self.remote and not self._paired()):
-                return
-            line = json.dumps({"type": kind, **data}, ensure_ascii=False) + "\n"
-            detail = data.get("verb") or data.get("action") or ""
-            if detail:
-                log.debug("→ %s %s", kind, detail)
-            else:
-                log.debug("→ %s", kind)
-            try:
-                self.wfile.write(line.encode("utf-8"))
+            self._headers(200,"application/x-ndjson")
+            for event in job.stream():
+                if self.remote and not self._paired():
+                    return
+                self.wfile.write((json.dumps(event,ensure_ascii=False)+"\n").encode("utf8"))
                 self.wfile.flush()
-            except OSError:
-                # 手机锁屏或网页断开后，执行和审批仍由服务端持有。
-                connected = False
-
-        started = monotonic()
-        log.info("=== 会话 %s 收到消息（%d 字），开始处理", session_id, len(text))
-        try:
-            self._headers(200, "application/x-ndjson")
-            agent = self.server.agent_factory(self.server.api_key, self.server.model, session=session)
-            options = {}
-            if isinstance(agent, ChatAgent):
-                cancel = Event()
-                self.server.active_run = (session_id, run_id, cancel)
-                agent.cancelled = cancel.is_set
-                options["on_context"] = lambda info: emit("context", run=run_id, **info)
-                options["on_stats"] = lambda info: emit("stats", run=run_id, **info)
-                options["on_tree"] = lambda node: emit("tree", node=node)
-            emit("ping")
-            try:
-                answer = agent.reply(text, **options, on_chunk=lambda part: emit("chunk", text=part),
-                                     on_notice=lambda note: emit("notice", text=note),
-                                     on_tool=lambda item: emit("tool", **item),
-                                     on_approve=lambda request: self.server.approvals.ask(request, emit, getattr(agent,"cancelled",lambda: False)))
-            except (ChatError, MemoryError) as exc:
-                log.warning("会话 %s 本轮失败：%s", session_id, exc)
-                emit("error", text=str(exc))
-            else:
-                log.info("=== 会话 %s 完成，用时 %.1f 秒，回复 %d 字",
-                         session_id, monotonic() - started, len(answer))
-                emit("done", text=answer)
         except OSError:
-            emit("error",text="连接或本地操作异常，请核对任务板。")
-        except Exception:
-            log.exception("会话 %s 的网页请求异常终止（用时 %.1f 秒）", session_id, monotonic() - started)
-            try:
-                emit("error", text="本地服务处理失败，请重试。")
-            except OSError:
-                pass
+            log.info("会话 %s 的订阅已断开，任务仍由后台执行。",session_id)
         finally:
-            self.server.live.finish()
-            self.server.active_run = None
-            self.server.chat_lock.release()
+            job.detached.set()
 
 
 def main():
@@ -582,7 +556,7 @@ def main():
         log.error("无法启动本地服务（端口 %s）：%s", args.port, exc)
         parser.exit(1, f"无法启动本地服务（端口 {args.port}）：{exc}\n")
     with server:
-        print(f"Agent 聊天界面：{server.origin}/（Ctrl+C 停止）", flush=True)
+        print(f"十一agent 聊天界面：{server.origin}/（Ctrl+C 停止）", flush=True)
         print(f"运行日志：{path}" if path else "运行日志：仅控制台（日志文件不可写）", flush=True)
         log.info("服务已启动 %s，模型 %s，密钥%s", server.origin, model, "已配置" if key else "未配置")
         try:

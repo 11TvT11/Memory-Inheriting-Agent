@@ -43,7 +43,7 @@ def _reply(agent, text):
         nonlocal started
         safe = terminal_text(chunk.replace("\r\n", "\n"))
         if safe:
-            print(safe if started else f"Agent：{safe}", end="", flush=True)
+            print(safe if started else f"十一agent：{safe}", end="", flush=True)
             started = True
 
     def show_notice(notice):
@@ -100,7 +100,7 @@ def main() -> int:
         print(f"无法打开会话存储：{exc}", file=sys.stderr, flush=True)
         return 1
 
-    print(f"DeepSeek 聊天 · {model}")
+    print(f"十一agent · {model}")
     print("/sessions 列出会话，/new 或 /reset 新建会话（保留旧会话），/exit 退出")
     _show_sessions(store)
     agent = None

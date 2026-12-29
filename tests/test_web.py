@@ -199,7 +199,8 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.read_json("POST", path, {"approved": True}, auth=False)[0], 403)
             self.assertEqual(self.read_json("POST", path, {"approved": "YES"})[0], 404)
             self.assertEqual(self.read_json("POST", f"/api/sessions/{session}/chat", {"text": "同时发送"})[0], 409)
-            self.assertEqual(self.read_json("POST", "/api/sessions", {})[0], 409)
+            # 等待审批时只锁当前会话，其他会话仍可创建。
+            self.assertEqual(self.read_json("POST", "/api/sessions", {})[0], 201)
             self.assertEqual(self.read_json("POST", path, {"approved": approve}), (200, {"ok": True}))
             lines = list(map(json.loads, response))
             self.assertEqual(lines[-1]["text"], "第一段：" + ("通过" if approve else "拒绝"))
