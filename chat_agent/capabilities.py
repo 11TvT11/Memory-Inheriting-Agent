@@ -36,7 +36,10 @@ class Catalog:
         return [LOADER] + [s for s in self.schemas if INDEX.get(s["function"]["name"]) in self.groups]
 
     def prompt(self, base):
-        parts = [prompts.CORE, "先用 load_tool_group 按需加载能力，可以多次追加。技能先列目录再读取具体说明。"]
+        hint = "先用 load_tool_group 按需加载能力，可以多次追加。"
+        if self.groups:
+            hint = "已加载 " + "、".join(sorted(self.groups)) + "，直接调用已有工具，缺少其他能力时再用 load_tool_group。"
+        parts = [prompts.CORE, hint + "技能先列目录再读取具体说明。"]
         if self.groups & {"files","code"}:
             parts.append(prompts.DEVELOPMENT)
         if self.groups & {"events","web"}:

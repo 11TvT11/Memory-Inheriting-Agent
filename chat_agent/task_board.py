@@ -7,9 +7,11 @@ from hashlib import sha256
 from pathlib import Path
 
 if __package__:
+    from .state_store import StateStore, dependencies
     from .memory import _local_entry, _atomic_write, MemoryError
     from .safe_tools import clean_output
 else:
+    from state_store import StateStore, dependencies
     from memory import _local_entry, _atomic_write, MemoryError
     from safe_tools import clean_output
 
@@ -44,7 +46,12 @@ class TaskBoard:
         self.secret = secret
         self.path = session.path / ("board-"+workspace_key(workspace)+".json")
 
+        self.db = StateStore(self.path.with_suffix(".sqlite3"))
+
     def read(self):
+        return self.db.read(self.legacy)
+
+    def legacy(self):
         return read_json(self.path, {"version":0, "tasks":[], "updates":[]})
 
     def import_pending(self):
@@ -70,18 +77,67 @@ class TaskBoard:
                 state["version"]+=1
                 state["tasks"].insert(0,dict(id=path.stem,goal=goal[:600],plan=[],receipts=[],
                     runs=[path.stem],run=path.stem,status="paused",version=state["version"]))
-        self.mutate(change)
+        if any(p.stem not in {r for t in self.read()["tasks"] for r in t["runs"]} for p in pending):
+            self.mutate(change,"import")
 
-    def mutate(self, action):
-        with self.session.store._mutation():
-            _local_entry(self.session.path, stat.S_ISDIR)
-            state = self.read()
-            action(state)
-            write_json(self.path,state)
-            return state
+    def mutate(self,action,kind="progress"):
+        return self.db.mutate(action,self.legacy,kind,getattr(self,"run",""))
+
+    def prepare(self,turn):
+        def change(state):
+            state["intent"] = dict(run=self.run,task=self.task,turn=turn)
+        self.mutate(change,"prepare")
+
+    def reconcile(self):
+        """调用方持有会话轮次锁。只修补已持久化的对话，不重新调用模型和工具。"""
+        state = self.read()
+        intent = state.get("intent")
+        if not intent:
+            # 持有轮次锁时，遗留的运行状态只能来自已经中断的进程。
+            for task in state["tasks"]:
+                if task["status"]=="running":
+                    self._interrupt(task["run"])
+            return
+        recovered = TaskBoard(self.session,self.workspace,self.secret)
+        recovered.run,recovered.task = intent["run"],intent["task"]
+        recovered._finish_commit(state,intent)
+
+    def _interrupt(self,run):
+        def pause(data):
+            data.pop("intent",None)
+            task = next(t for t in data["tasks"] if t["run"]==run)
+            task["status"]="paused"
+            for step in task["plan"]:
+                if step["status"]=="running":
+                    step["status"]="interrupted"
+        self.db.mutate(pause,self.legacy,"interrupted",run)
+
+    def _finish_commit(self,state,intent):
+        turn = intent["turn"]
+        items = read_json(self.session.raw / f"{turn:08}.json",[])
+        task = items[-1].get("task",{}) if items else {}
+        if task.get("id")!=self.run:
+            self._interrupt(self.run)
+            return
+        if __package__:
+            from .experience import Experience
+            from .executions import ExecutionJournal
+        else:
+            from experience import Experience
+            from executions import ExecutionJournal
+        journal = ExecutionJournal(self.session,self.run,self.workspace,self.secret)
+        previous = next(t["runs"] for t in state["tasks"] if t["id"]==self.task)
+        journal.recover([key for key in previous if key!=self.run])
+        if journal.path.exists():
+            journal.data["checkpoint"]={}
+        journal.commit([],reconciled=task.get("reconciled",False))
+        Experience(self.session,self.workspace,self.secret).learn(self.run,task.get("observations",[]),
+            review=True,corrected=bool(task.get("consumed")))
+        self.progress(status=task["status"],consumed=task.get("consumed",0),turn=turn,records=items)
 
     def select(self, text):
         """默认不消费任何旧检查点。只有明确继续或同一问题重试才关联。"""
+        self.reconcile()
         self.import_pending()
         state = self.read()
         match = re.match(r"^继续任务 #([0-9a-f]{32})(?:\s|$)",text)
@@ -117,7 +173,7 @@ class TaskBoard:
             state["updates"] = [u for u in state["updates"] if u["task"] in ids]
             self.task = task["id"]
             self.run = key
-        self.mutate(change)
+        self.mutate(change,"start")
 
     def update(self, data):
         def change(state):
@@ -141,19 +197,57 @@ class TaskBoard:
                 task["status"]="paused"
             state["updates"].append(dict(task=task["id"],version=state["version"],time=int(time()),
                                          kind=kind,text=clean_output(text.strip(),self.secret,2000),applied=False))
-        return self.mutate(change)
+        return self.mutate(change,"update")
+
+    def execution(self, node, value):
+        """独立保存分支计划，不改变用户指令版本，也不跨批次覆盖。"""
+        def change(state):
+            task = next(t for t in state["tasks"] if t["run"] == self.run)
+            entry = next(p for p in task["plan"] if p["node"] == node)
+            entry["execution"] = value
+        self.mutate(change, "progress")
+
+    def communication(self,kind,item):
+        def change(state):
+            task = next(t for t in state["tasks"] if t["run"]==self.run)
+            task.setdefault("messages",[]).append(dict(item,kind=kind,run=self.run))
+        self.mutate(change,kind)
 
     def changes(self, after=0):
         return [u for u in self.read()["updates"] if u["task"]==self.task and u["version"]>after and not u["applied"]]
 
-    def progress(self, plan=None, report=None, status=None, consumed=0):
+    def resume_branch(self,text):
+        """分支编号只能定位当前会话和工作区的执行档案，不接受任意文件路径。"""
+        match = re.match(r"^继续分支 #([a-f0-9]{32})(?:\s|$)",text)
+        if not match:
+            return
+        for task in self.read()["tasks"]:
+            for plan in task["plan"]:
+                if plan.get("node")==match[1] and plan.get("turn"):
+                    return {k:plan[k] for k in ("turn","objective","summary","rationale","evidence_ids",
+                                                "constraints","acceptance","execution","node") if k in plan}
+        raise MemoryError("当前工作区没有可恢复的已归档分支。")
+
+    def progress(self, plan=None, report=None, status=None, consumed=0, turn=None, records=(), node=None,branch=None):
         def change(state):
             task = next(t for t in state["tasks"] if t["run"]==self.run)
             if plan:
-                task["plan"].append(dict(**plan,status="running",version=task["version"]))
+                task["plan"].append(dict(**plan,node=node,status="running",version=task["version"],run=self.run))
             if report:
-                task["plan"][-1].update(status=report["status"],summary=report["summary"][:300])
+                entry = next(p for p in reversed(task["plan"]) if p.get("node")==node)
+                entry.update(status=report["status"],summary=report["summary"][:300],
+                             evidence_ids=report.get("evidence_ids",[]))
+                if branch:
+                    entry.update({k:branch[k] for k in ("peer","batch","inherited_through","compactions") if k in branch})
                 task["receipts"].extend(report.get("artifacts",[]))
+            if turn is not None:
+                state.pop("intent",None)
+                task["turn"]=turn
+                for step in task["plan"]:
+                    if step.get("run")==self.run and "summary" in step:
+                        step["turn"]=turn
+                state["_fact"]=dict(turn=turn,refs=dependencies(records),
+                                    plans=[p for p in task["plan"] if p.get("run")==self.run])
             if status:
                 for item in task["plan"]:
                     if item["status"]=="running":
@@ -163,4 +257,4 @@ class TaskBoard:
                 for u in state["updates"]:
                     if u["task"]==self.task and u["version"]<=consumed:
                         u["applied"]=True
-        self.mutate(change)
+        self.mutate(change,"commit" if turn else status or ("dispatch" if plan else "report"))

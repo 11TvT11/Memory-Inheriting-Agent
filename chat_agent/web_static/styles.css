@@ -639,3 +639,18 @@ button:disabled { cursor: not-allowed; }
 #live-banner {display:flex;justify-content:space-between;gap:.6rem;align-items:center;background:#ffefac;padding:.5rem .85rem;font-size:.83rem}
 #live-label {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #live-open {flex:none;border:0;background:transparent;color:var(--accent);font-weight:600}
+/* 运行中的会话和下一轮预算 */
+#tasks-open {margin-bottom:.35rem}
+#running-count {background:#ffea8e;border-radius:1rem;padding:.05rem .52rem;color:var(--ink)}
+#limits label {display:flex;align-items:center;justify-content:space-between;margin:.85rem 0;font-size:.88rem}
+#limits input {width:45%;padding:.5rem;border-radius:.4rem;border:1px solid var(--line)}
+#active-jobs button {display:block;width:100%;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff4bc;padding:.8rem}
+#active-jobs .idle {background:var(--paper)}
+#event-list {font-size:.8rem;max-height:15rem;overflow:auto}
+#budget-open,#background-send {flex:none;font-size:.78rem}
+.compose-meta {flex-wrap:wrap}
+@media(max-width:1000px){.compose-help {display:none}}
+#teach:not([hidden]) { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+#teach input, #teach select { border:1px solid #b6aa86; background:#fffdf4; border-radius:8px; color:#373529; padding:8px; min-width:0; }
+#teach input { flex:1 1 145px; }
+#teach button { border-radius:8px; background:#305d4d; color:#fff; padding:8px 12px; }

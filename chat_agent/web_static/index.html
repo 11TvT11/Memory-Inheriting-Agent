@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="agent-token" content="__AGENT_TOKEN__">
   <meta name="theme-color" content="#f8f6ed">
-  <title>零 · 本地对话</title>
+  <title>十一agent · 本地对话</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
 </head>
@@ -18,7 +18,7 @@
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3Z"/></svg>
           </span>
-          <span class="brand-name" id="sidebar-title">零 <span>VCTAgent</span></span>
+          <span class="brand-name" id="sidebar-title">十一<span>agent</span></span>
         </div>
         <button class="icon-button mobile-only" id="close-sidebar" type="button" aria-label="关闭会话列表">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -28,6 +28,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         新建会话
       </button>
+      <button class="library-open" id="tasks-open" type="button"><span aria-hidden="true">◷</span> 任务中心 <span id="running-count">0</span></button>
       <button class="library-open" id="library-open" type="button"><span aria-hidden="true">✳</span> 经验中心 <span>↗</span></button>
       <button class="library-open" id="phone-open" type="button" hidden><span aria-hidden="true">▯</span> 手机连接 <span id="phone-badge">↗</span></button>
       <nav class="history" aria-labelledby="history-title">
@@ -75,7 +76,7 @@
             </svg>
           </div>
           <h2>今天，想做点<span>什么？</span></h2>
-          <p>我是零。给我一件事，我们一起把它做完。</p>
+          <p>我是十一agent。给我一件事，我们一起把它做完。</p>
           <div class="examples" id="examples">
             <button type="button" data-prompt="去号角看看这几天的无畏契约比赛日程。" disabled>
               <span>查看近期赛程</span><span class="example-arrow" aria-hidden="true">↗</span>
@@ -128,6 +129,8 @@
             </button>
           </div>
           <div class="compose-meta">
+            <button class="text-button" type="button" id="background-send">后台发送</button>
+            <button class="text-button" type="button" id="budget-open">任务预算</button>
             <span id="compose-help" class="compose-help">Enter 发送 <span aria-hidden="true">·</span> Shift + Enter 换行</span>
             <span class="compose-status" id="compose-status" role="status"></span>
           </div>
@@ -163,10 +166,36 @@
       </section>
       <p id="phone-error" role="alert"></p>
     </dialog>
+    <dialog class="paper-dialog" id="tasks">
+      <header><h2>任务中心</h2><button type="button" id="tasks-close" aria-label="关闭任务中心">×</button></header>
+      <p>每个会话独立运行。切换会话后可在这里查看进度和待审批操作。</p>
+      <div id="active-jobs"></div>
+      <details><summary>当前会话的任务事件</summary><div id="event-list"></div></details>
+    </dialog>
+    <dialog class="paper-dialog" id="budget">
+      <header><h2>任务预算</h2><button type="button" id="budget-close">×</button></header>
+      <p>只用于下一次发送。留空沿用默认值。已发出的请求可能超出预算，达到限制时暂停后续步骤。</p>
+      <form id="limits">
+        <label>总 token<input name="tokens" type="number" min="1" max="10000000"></label>
+        <label>模型请求次数<input name="requests" type="number" min="1" max="1000"></label>
+        <label>运行秒数<input name="seconds" type="number" min="1" max="86400"></label>
+        <label>并行只读执行者<input name="parallel" type="number" min="1" max="3" placeholder="3"></label>
+        <button type="submit">应用到下一轮</button><button type="reset">清空</button>
+      </form>
+    </dialog>
     <dialog class="paper-dialog" id="library">
       <header><h2>经验中心</h2><button type="button" id="library-close" aria-label="关闭经验中心">×</button></header>
-      <p>只在当前工作区共享。候选经验净成功 3 次或经你确认才会使用。连续失败 2 次或 30 天未验证会失效。</p>
-      <div id="library-tabs"><button type="button" data-role="decision">决策经验</button><button type="button" data-role="execution">执行经验</button></div>
+      <p>只在当前工作区共享。赞同即启用，不适用即停用。普通经验净成功 3 次可生效，复盘建议需要你确认。经验会进入模型提示，请勿填写凭据。</p>
+      <div id="library-tabs"><button type="button" data-role="decision">决策经验</button><button type="button" data-role="execution">执行经验</button><button type="button" data-role="workflow">工作流</button></div>
+      <form id="teach">
+        <select name="scene" aria-label="适用场景">
+          <option value="files">文件核对</option><option value="history">历史核对</option>
+          <option value="code">项目修改</option><option value="web">资料检索</option>
+          <option value="events">赛事与数据</option><option value="video">视频制作</option><option value="skills">技能检查</option>
+        </select>
+        <input name="lesson" maxlength="240" required aria-label="新经验" placeholder="教给它一条经验">
+        <button type="submit">保存并启用</button>
+      </form>
       <div id="library-items"></div>
       <p role="alert" id="library-error"></p>
     </dialog>

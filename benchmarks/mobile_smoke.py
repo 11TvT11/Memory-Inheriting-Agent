@@ -30,7 +30,6 @@ def run():
 
     with ExitStack() as stack:
         tmp = stack.enter_context(TemporaryDirectory(dir=ROOT))
-        os.environ["TEMP"]=os.environ["TMP"]=tmp
         pw = stack.enter_context(sync_playwright())
         server = WebServer(0,MemoryStore(Path(tmp)/"memory"),"dummy",agent_factory=Agent)
         server.store.create_session(title="跨端测试")

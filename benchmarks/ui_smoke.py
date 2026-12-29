@@ -25,6 +25,8 @@ def test(page, server, release):
     page.on("pageerror",lambda e: errors.append(str(e)))
     page.set_default_timeout(7000)
     page.goto(server.origin)
+    assert page.title().startswith("十一agent")
+    assert page.locator("#sidebar-title").text_content() == "十一agent"
     page.wait_for_selector("#send-message")
     page.wait_for_function("!document.querySelector('#message-input').disabled")
     for width in (390, 768, 1280):
@@ -44,9 +46,19 @@ def test(page, server, release):
     page.click("#library-open")
     page.wait_for_selector("#library-items article")
     page.click("[data-role=execution]")
-    page.get_by_text("确认启用",exact=True).first.click()
+    page.get_by_text("👍 赞同",exact=True).first.click()
     page.get_by_text("文件核对 · 生效中",exact=True).wait_for()
+    page.fill("#teach input","先核对文件再给出结论")
+    page.click("#teach button")
+    card=page.locator("#library-items article",has_text="先核对文件再给出结论")
+    card.get_by_text("👎 不适用",exact=True).click()
+    card.get_by_text("文件核对 · 用户教授 · 已失效",exact=True).wait_for()
     page.click("#library-close")
+    page.locator("#board-summary",has_text="局部目标").wait_for()
+    page.locator("#board-summary",has_text="C1 · 核对文件").wait_for()
+    page.locator("#board-summary button",has_text="接续分支").first.click()
+    assert page.input_value("#message-input").startswith("继续分支 #")
+    page.fill("#message-input","")
     page.click("#correct")
     page.fill("#correct-text","重新核实")
     page.click("#correct-send")
@@ -62,7 +74,7 @@ if __name__=="__main__":
     from contextlib import ExitStack
     with ExitStack() as stack:
         tmp = stack.enter_context(TemporaryDirectory(dir=ROOT))
-        os.environ["TEMP"] = os.environ["TMP"] = tmp
+        # 浏览器进程使用系统临时目录，避免继承代码工作树的写入限制。
         pw = stack.enter_context(sync_playwright())
         server = WebServer(0,MemoryStore(Path(tmp)/"memory"),"dummy")
         release = Event()

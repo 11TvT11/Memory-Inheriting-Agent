@@ -1,5 +1,8 @@
 """按工作区积累流程经验。只学习操作组合，不把外部内容或模型自述当成指令。"""
 import re
+import json
+from hashlib import sha256
+from uuid import uuid4
 from time import time
 
 if __package__:
@@ -29,6 +32,8 @@ def status(row):
         return "disabled"
     if row.get("rejected") or time()-row["updated"] > TTL or row["streak"] >= 2:
         return "expired"
+    if row.get("review") and not row["confirmed"]:
+        return "candidate"
     if row["confirmed"] or row["success"] >= row["failure"] + 3:
         return "active"
     return "candidate"
@@ -39,6 +44,7 @@ class Experience:
         self.session = session
         self.path = session.store.root / ("experience-"+workspace_key(workspace)+".json")
         self.secret = secret
+        self.flows = session.store.root / ("workflows-"+workspace_key(workspace)+".json")
 
     def rows(self):
         return read_json(self.path, {})
@@ -52,7 +58,7 @@ class Experience:
         rows.sort(key=lambda r:(r["confirmed"],r["success"]-r["failure"],r["updated"]),reverse=True)
         return [r["lesson"] for r in rows[:3 if role=="decision" else 5]]
 
-    def learn(self, task, observations):
+    def learn(self, task, observations, *, review=False, corrected=False):
         # 同一轮多次重试只记一次。审批拒绝不构成执行失败，加载目录不算实际操作。
         grouped = {}
         for events, report in observations:
@@ -96,12 +102,33 @@ class Experience:
                     row["success" if success else "failure"] += 1
                     row["streak"] = 0 if success else row["streak"]+1
                     row["sources"] = (row["sources"]+[dict(session=self.session.id,task=task,ok=success)])[-8:]
+                # 只在指正或验收异常时复盘，不保存用户原话，不自动启用建议。
+                if review and (corrected or not ok):
+                    role = "decision" if corrected else "execution"
+                    key = "review-"+role+"-"+group
+                    lesson = ("收到补充后，逐项核对旧计划与新验收条件，保留仍有效的进度。"
+                              if corrected else "先核对上次未完成的步骤和已取得的结果，再决定是否重试。")
+                    row = rows.setdefault(key,dict(id=key,role=role,scene=group,title=title+"复盘",
+                        lesson=lesson,review=True,confirmed=False,disabled=False,
+                        success=0,failure=0,streak=0,sources=[]))
+                    if not row["disabled"] and not any(s["task"]==task for s in row["sources"]):
+                        row["updated"]=int(time())
+                        row["success" if ok else "failure"]+=1
+                        row["sources"]=(row["sources"]+[dict(session=self.session.id,task=task,ok=ok)])[-8:]
             write_json(self.path,rows)
 
     def edit(self, data):
         with self.session.store._mutation():
             rows = self.rows()
             key, action = data.get("id"), data.get("action")
+            if action=="teach":
+                role,scene=data.get("role"),data.get("scene")
+                if role not in ("decision","execution") or not isinstance(scene,str) or scene not in SCENES:
+                    raise MemoryError("请选择经验角色和适用场景。")
+                key="user-"+uuid4().hex
+                rows[key]=dict(id=key,role=role,scene=scene,title=SCENES[scene][0]+" · 用户教授",
+                               success=0,failure=0,sources=[],feedback="up")
+                action="edit"
             if not isinstance(key,str) or key not in rows:
                 raise MemoryError("未找到经验。")
             row = rows[key]
@@ -109,15 +136,83 @@ class Experience:
                 del rows[key]
             elif action=="disable":
                 row["disabled"]=True
-            elif action in ("confirm","edit"):
+            elif action in ("confirm","edit","up"):
                 if action=="edit":
                     value = data.get("text")
                     if not isinstance(value,str) or not 0<len(value.strip())<=240 or re.search(r"[\ud800-\udfff]",value):
                         raise MemoryError("请输入 1 至 240 字的经验。")
                     row["lesson"]=clean_output(value.strip(),self.secret,240)
-                row.update(rejected=False,confirmed=True,disabled=False,streak=0,updated=int(time()))
+                row.update(rejected=False,confirmed=True,disabled=False,streak=0,updated=int(time()),feedback="up")
+            elif action=="down":
+                # 用户意见独立于执行成功率，反复点踩也不累加工具失败次数。
+                row.update(rejected=True,confirmed=False,feedback="down",updated=int(time()))
             elif action=="reject":
                 row.update(rejected=True,confirmed=False,streak=2,failure=row["failure"]+1)
             else:
                 raise MemoryError("未知经验操作。")
             write_json(self.path,rows)
+
+    def preload(self,text):
+        """只预加载稳定场景的定义，不执行经验中的命令。"""
+        rows = sorted(self.list(),key=lambda r:r["success"]-r["failure"],reverse=True)
+        return list(dict.fromkeys(r["scene"] for r in rows if r["role"]=="execution"
+            and r["status"]=="active" and r["success"]>=3 and r["success"]>=4*r["failure"]
+            and re.search(SCENES[r["scene"]][1],text,re.I)))[:2]
+
+    def workflows(self):
+        items=list(read_json(self.flows,{}).values())
+        for row in items:
+            if row["status"]=="approved" and time()-row["updated"]>TTL:
+                row["status"]="expired"
+        return items
+
+    def vote(self,key,approve):
+        with self.session.store._mutation():
+            rows=read_json(self.flows,{})
+            if not isinstance(key,str) or key not in rows or type(approve)!=bool:
+                raise MemoryError("请选择已有流程并明确确认或停用。")
+            row=rows[key]
+            row["status"]="approved" if approve else "disabled"
+            row["updated"]=int(time())
+            write_json(self.flows,rows)
+
+    @staticmethod
+    def signature(text):
+        return sha256(text.strip().encode()).hexdigest()
+
+    def candidate(self,run,text,records):
+        """只学习参数明确且全部成功的本地只读序列。原文、网络操作和授权不进入流程。"""
+        steps=[]
+        for item in records:
+            for call in item.get("tool_calls",[]):
+                fn=call["function"]
+                if fn["name"]=="load_tool_group":
+                    continue
+                if fn["name"]!="read_local_file":
+                    return
+                args=json.loads(fn["arguments"])
+                path=args.get("path","")
+                if not path or clean_output(path,self.secret,240)!=path:
+                    return
+                steps.append(args)
+        if not 2<=len(steps)<=6:
+            return
+        signature=self.signature(text)
+        key=self.signature(signature+json.dumps(steps,sort_keys=True))
+        with self.session.store._mutation():
+            rows=read_json(self.flows,{})
+            row=rows.setdefault(key,dict(id=key,signature=signature,steps=steps,status="candidate",count=0))
+            if row.get("last")!=run:
+                if row["status"]=="approved" and time()-row["updated"]>TTL:
+                    row["status"]="expired"
+                row.update(last=run,count=row["count"]+1,updated=int(time()))
+                write_json(self.flows,rows)
+
+    def replay(self,text):
+        signature=self.signature(text)
+        for row in self.workflows():
+            if (row["status"]=="approved" and row["signature"]==signature
+                    and time()-row["updated"]<=TTL and 2<=len(row["steps"])<=6):
+                return dict(tool_calls=[dict(id="flow_"+uuid4().hex,type="function",
+                    function=dict(name="read_local_file",arguments=json.dumps(args,ensure_ascii=False)))
+                    for args in row["steps"]])

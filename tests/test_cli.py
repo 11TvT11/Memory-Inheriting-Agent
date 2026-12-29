@@ -149,21 +149,21 @@ class ChatCLITests(unittest.TestCase):
 
         def reply(text, on_chunk, on_notice, on_approve):
             on_chunk("第一段")
-            self.assertTrue(terminal.flushed.endswith("Agent：第一段"))
+            self.assertTrue(terminal.flushed.endswith("十一agent：第一段"))
             if text == "中断":
                 raise ChatError("连接断开")
             if text == "保存失败":
                 raise MemoryError("保存失败，请重试")
             on_notice("已写入目标。")
             on_chunk("第二段")
-            self.assertTrue(terminal.flushed.endswith("Agent：第一段第二段"))
+            self.assertTrue(terminal.flushed.endswith("十一agent：第一段第二段"))
             return "第一段第二段"
 
         self.agent_factory.return_value.reply.side_effect = reply
         stdout, stderr = self.run_cli(["", "中断", "保存失败", "正常", "/exit"], stdout=terminal)
 
         self.store.create_session.assert_called_once_with()
-        self.assertTrue(stdout.endswith("Agent：第一段\nAgent：第一段\nAgent：第一段第二段\n已写入目标。\n\n"))
+        self.assertTrue(stdout.endswith("十一agent：第一段\n十一agent：第一段\n十一agent：第一段第二段\n已写入目标。\n\n"))
         self.assertEqual(stderr, "错误：连接断开\n错误：保存失败，请重试\n")
 
 

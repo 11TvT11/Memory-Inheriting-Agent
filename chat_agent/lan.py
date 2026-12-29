@@ -47,7 +47,7 @@ def certificate(address):
         root = Path(folder)
         config = root/"local.cnf"
         config.write_text("[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n"
-                          "[dn]\nCN=VCTAgent\n[ext]\nsubjectAltName=IP:"+address+"\n"
+                          "[dn]\nCN=ElevenAgent\n[ext]\nsubjectAltName=IP:"+address+"\n"
                           "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n",encoding="ascii")
         subprocess.run([str(exe),"req","-config",str(config),"-x509","-newkey","rsa:2048","-nodes",
                         "-days","2","-keyout","key.pem","-out","server.pem"],
