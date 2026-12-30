@@ -53,14 +53,14 @@ class BranchTests(unittest.TestCase):
         self.assertEqual(before,repr(parent))
         self.assertEqual(self.session.snapshot().last_turn,0)
 
-    @staticmethod
-    def parallel():
-        return {"tool_calls":[named_call(k,"dispatch_task",objective=k,parallel_read="yes")
-                              for k in ("A","B")]}
-
     def test_mail_at_next_boundary_only(self):
         sent=Event()
         def worker(bot,messages,emit,tools,max_tokens=None):
+            if not bot.scope["parallel"]:
+                if messages[-1]["role"]=="user":
+                    return call("parallel_read_tasks", objectives=["A","B"])
+                return {"content":"已汇总"}
+            self.assertNotIn("parallel_read_tasks",[t["function"]["name"] for t in tools])
             if bot.scope["peer"]=="1":
                 if messages[-1]["role"]=="user":
                     return call("send_mail",to="2",body="内部线索甲")
@@ -73,7 +73,7 @@ class BranchTests(unittest.TestCase):
                 self.assertIn("内部线索甲",str(messages))
             return {"content":"已核对"}
         with patch.object(ExecutionAgent,"_completion",worker),patch.object(
-                self.agent,"_completion",side_effect=[self.parallel(),{"content":"完成"}]) as main:
+                self.agent,"_completion",side_effect=[dispatch("合并目标"),{"content":"完成"}]) as main:
             self.agent.reply("调查")
         self.assertNotIn("内部线索甲",str(main.call_args_list))
         self.assertNotIn("内部线索甲",str(self.session.snapshot()))
@@ -82,18 +82,23 @@ class BranchTests(unittest.TestCase):
     def test_wake_while_peer_waits_and_stop_next_call(self):
         release=Event()
         def worker(bot,messages,emit,tools,max_tokens=None):
+            if not bot.scope["parallel"]:
+                if messages[-1]["role"]=="user":
+                    return call("parallel_read_tasks", objectives=["A","B"])
+                return {"content":"已汇总"}
+            self.assertNotIn("parallel_read_tasks",[t["function"]["name"] for t in tools])
             if bot.scope["peer"]=="2":
                 return {"content":'{"status":"reconsider","summary":"乙方案已免费"}'}
             self.assertTrue(release.wait(5))
             self.assertTrue(bot.scope["batch"].paused.wait(5))
             return call("read_local_file",path="not-requested.txt")
         def main(messages,emit,tools):
-            if not tools:
+            if not tools and not release.is_set():
                 self.assertIn("乙方案已免费",str(messages))
                 release.set()
                 return {"content":"PAUSE"}
             if not release.is_set():
-                return self.parallel()
+                return dispatch("合并目标")
             return {"content":"重新评估"}
         with patch.object(ExecutionAgent,"_completion",worker),patch.object(
                 self.agent,"_completion",side_effect=main) as parent,patch.object(ExecutionAgent,"_run_tool") as tool:

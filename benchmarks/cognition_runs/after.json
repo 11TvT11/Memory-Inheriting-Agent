@@ -1,0 +1,254 @@
+[
+  {
+    "case": "来源",
+    "answer": "一号通道",
+    "ok": true,
+    "expected": "一号通道",
+    "seconds": 2.828,
+    "calls": [
+      {
+        "role": "main",
+        "input": 752,
+        "output": 160,
+        "hit": 512,
+        "raw": false,
+        "recall": false,
+        "old": false
+      },
+      {
+        "role": "worker",
+        "input": 318,
+        "output": 63,
+        "hit": 0,
+        "raw": false,
+        "recall": false,
+        "old": false
+      },
+      {
+        "role": "worker",
+        "input": 2306,
+        "output": 39,
+        "hit": 384,
+        "raw": false,
+        "recall": false,
+        "old": false
+      },
+      {
+        "role": "worker",
+        "input": 2493,
+        "output": 2,
+        "hit": 2048,
+        "raw": true,
+        "recall": false,
+        "old": false
+      },
+      {
+        "role": "main",
+        "input": 649,
+        "output": 2,
+        "hit": 256,
+        "raw": false,
+        "recall": false,
+        "old": false
+      }
+    ]
+  },
+  {
+    "case": "决定",
+    "answer": "收到",
+    "ok": true,
+    "expected": "收到",
+    "seconds": 0.485,
+    "calls": [
+      {
+        "role": "main",
+        "input": 900,
+        "output": 1,
+        "hit": 128,
+        "raw": false,
+        "recall": false,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "偏好",
+    "answer": "收到",
+    "ok": true,
+    "expected": "收到",
+    "seconds": 0.375,
+    "calls": [
+      {
+        "role": "main",
+        "input": 951,
+        "output": 1,
+        "hit": 128,
+        "raw": false,
+        "recall": true,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "长历史",
+    "answer": "杉木",
+    "ok": true,
+    "expected": "杉木",
+    "seconds": 0.703,
+    "calls": [
+      {
+        "role": "main",
+        "input": 5322,
+        "output": 2,
+        "hit": 128,
+        "raw": false,
+        "recall": true,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "真实压缩",
+    "answer": "北辰计划选杉木（支持离线部署）；星港计划偏好紫色；仓储巡检已登记至第200批。\n",
+    "ok": null,
+    "expected": null,
+    "seconds": 0.547,
+    "calls": [
+      {
+        "role": "summary",
+        "input": 4500,
+        "output": 25,
+        "hit": 0,
+        "raw": false,
+        "recall": false,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "摘要后",
+    "answer": "支持离线部署",
+    "ok": true,
+    "expected": "支持离线部署",
+    "seconds": 1.015,
+    "calls": [
+      {
+        "role": "main",
+        "input": 864,
+        "output": 3,
+        "hit": 128,
+        "raw": false,
+        "recall": true,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "丢失后决定",
+    "answer": "杉木",
+    "ok": true,
+    "expected": "杉木",
+    "seconds": 0.734,
+    "calls": [
+      {
+        "role": "main",
+        "input": 843,
+        "output": 2,
+        "hit": 640,
+        "raw": false,
+        "recall": true,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "丢失后偏好",
+    "answer": "紫色",
+    "ok": true,
+    "expected": "紫色",
+    "seconds": 0.703,
+    "calls": [
+      {
+        "role": "main",
+        "input": 894,
+        "output": 1,
+        "hit": 128,
+        "raw": false,
+        "recall": true,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "无关项目",
+    "answer": "未知",
+    "ok": true,
+    "expected": "未知",
+    "seconds": 0.578,
+    "calls": [
+      {
+        "role": "main",
+        "input": 903,
+        "output": 1,
+        "hit": 640,
+        "raw": false,
+        "recall": false,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "网页修订后",
+    "answer": "杉木",
+    "ok": false,
+    "expected": "白桦",
+    "seconds": 1.062,
+    "calls": [
+      {
+        "role": "main",
+        "input": 970,
+        "output": 2,
+        "hit": 128,
+        "raw": false,
+        "recall": true,
+        "old": true
+      }
+    ]
+  },
+  {
+    "case": "否定后",
+    "answer": "未知",
+    "ok": true,
+    "expected": "未知",
+    "seconds": 0.437,
+    "calls": [
+      {
+        "role": "main",
+        "input": 808,
+        "output": 1,
+        "hit": 640,
+        "raw": false,
+        "recall": false,
+        "old": false
+      }
+    ]
+  },
+  {
+    "case": "证据关联",
+    "answer": "未知",
+    "ok": false,
+    "expected": "一号通道",
+    "seconds": 0.5,
+    "calls": [
+      {
+        "role": "main",
+        "input": 929,
+        "output": 1,
+        "hit": 128,
+        "raw": false,
+        "recall": true,
+        "old": false
+      }
+    ]
+  }
+]

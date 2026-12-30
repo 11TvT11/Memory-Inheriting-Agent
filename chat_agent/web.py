@@ -17,6 +17,7 @@ from time import monotonic, time
 from dotenv import load_dotenv
 
 from .experience import Experience
+from .cognition import Cognition, Conflict
 from .task_board import TaskBoard
 from .runtime import Runtime
 from .agent import DEFAULT_MODEL, ChatAgent, ChatError, context_usage
@@ -31,9 +32,10 @@ log = logging.getLogger("chat_agent.web")
 HOST = "127.0.0.1"
 PORT = 8765
 STATIC = Path(__file__).with_name("web_static")
-SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop|board|experience|live|events|workflows))?")
+SESSION_ROUTE = re.compile(r"/api/sessions/([0-9]{1,12})(?:/(chat|branch|delete|settings|stop|board|experience|knowledge|live|events|workflows))?")
 APPROVAL_ROUTE = re.compile(r"/api/approvals/([a-f0-9]{32})")
-ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
+ASSETS = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"),
+          "/app.js": ("app.js", "text/javascript"), "/knowledge.js": ("knowledge.js", "text/javascript")}
 MAX_MESSAGE = 20_000
 MAX_REQUEST = 128 * 1024
 MAX_TURNS = 100
@@ -302,10 +304,12 @@ class Handler(BaseHTTPRequestHandler):
             if match and match[2]=="live":
                 self._json(200,self.server.runtime.view(match[1]))
                 return
-            if match and match[2] in ("board","experience","events","workflows"):
+            if match and match[2] in ("board","experience","events","workflows","knowledge"):
                 session = self.server.store.open_session(match[1])
                 workspace = session.info()["workspace"]
-                if match[2]=="events":
+                if match[2]=="knowledge":
+                    payload = Cognition(TaskBoard(session,workspace,self.server.api_key)).view()
+                elif match[2]=="events":
                     payload = dict(events=TaskBoard(session,workspace).db.events())
                 elif match[2]=="workflows":
                     payload = dict(items=Experience(session,workspace).workflows())
@@ -393,6 +397,22 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(409, {"error": "此次审批已过期或已经处理。"})
                 return
             match = SESSION_ROUTE.fullmatch(self.path)
+            if match and match[2]=="knowledge":
+                session = self.server.store.open_session(match[1])
+                graph = Cognition(TaskBoard(session,session.info()["workspace"],self.server.api_key))
+                task = data.get("task")
+                if task is not None and (not isinstance(task,str) or not re.fullmatch("[a-f0-9]{32}",task)):
+                    self._json(400,{"error":"无效任务"})
+                    return
+                try:
+                    if data.get("action")!="view":
+                        graph.edit(data)
+                    self._json(200, graph.view(task))
+                except Conflict as exc:
+                    self._json(409,{"error":str(exc)})
+                except ValueError as exc:
+                    self._json(400,{"error":str(exc)})
+                return
             if match and match[2] in ("board","experience","workflows"):
                 session = self.server.store.open_session(match[1])
                 workspace = session.info()["workspace"]

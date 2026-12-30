@@ -81,6 +81,11 @@ class RuntimeTests(unittest.TestCase):
     def test_parallel_workers_order_and_write_denial(self):
         gate=Barrier(2,timeout=5)
         def worker(bot,messages,emit,tools,max_tokens=None):
+            if not bot.scope["parallel"]:
+                if messages[-1]["role"]=="user":
+                    return call("parallel_read_tasks", objectives=["A","B"])
+                return {"content":"已汇总"}
+            self.assertNotIn("parallel_read_tasks",[t["function"]["name"] for t in tools])
             self.assertNotIn("edit_code",[t["function"]["name"] for t in tools])
             if messages[-1]["role"]=="user":
                 gate.wait()
@@ -89,12 +94,12 @@ class RuntimeTests(unittest.TestCase):
                 return call("read_local_file",path="a.txt")
             return {"content":"完成"}
         plans=[named_call(k,"dispatch_task",objective=k,parallel_read="yes") for k in ("A","B")]
-        with patch.object(self.bot,"_completion",side_effect=[{"tool_calls":plans},{"content":"完成"}]), \
+        with patch.object(self.bot,"_completion",side_effect=[{"tool_calls":plans},dispatch("合并目标"),{"content":"完成"}]), \
                 patch.object(ExecutionAgent,"_completion",worker):
             self.bot.reply("并行",on_approve=lambda _:self.fail("只读任务不能申请写权限"))
         plan=self.board.read()["tasks"][0]["plan"]
-        self.assertEqual([p["objective"] for p in plan],["A","B"])
-        self.assertEqual([p["status"] for p in plan],["completed","partial"])
+        self.assertEqual([p["objective"] for p in plan],["合并目标","A","B"])
+        self.assertEqual([p["status"] for p in plan[1:]],["completed","partial"])
         self.assertFalse((self.root/"x.md").exists())
 
     def test_request_budget_pauses(self):

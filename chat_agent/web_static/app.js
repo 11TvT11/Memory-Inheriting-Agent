@@ -1597,5 +1597,6 @@
   },1500);
   document.addEventListener('visibilitychange',()=>void syncLive());
 
+  window.mountKnowledge({currentId,sessionPath,request,closeDrawer,messageFor});
   void loadSessions().then(syncLive);
 })();

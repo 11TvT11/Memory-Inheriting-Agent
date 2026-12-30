@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#f8f6ed">
   <title>十一agent · 本地对话</title>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/knowledge.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -30,6 +31,7 @@
       </button>
       <button class="library-open" id="tasks-open" type="button"><span aria-hidden="true">◷</span> 任务中心 <span id="running-count">0</span></button>
       <button class="library-open" id="library-open" type="button"><span aria-hidden="true">✳</span> 经验中心 <span>↗</span></button>
+      <button class="library-open" id="knowledge-open" type="button" aria-haspopup="dialog"><span aria-hidden="true">⌘</span> 知识图谱 <span>↗</span></button>
       <button class="library-open" id="phone-open" type="button" hidden><span aria-hidden="true">▯</span> 手机连接 <span id="phone-badge">↗</span></button>
       <nav class="history" aria-labelledby="history-title">
         <h2 id="history-title">历史会话</h2>
@@ -147,6 +149,24 @@
       <div class="board-caption">任务记录</div>
       <div id="task-list"></div>
     </aside>
+    <dialog class="paper-dialog" id="knowledge" aria-labelledby="kg-title">
+      <header><h2 id="kg-title">知识图谱</h2><button type="button" id="kg-close" aria-label="关闭知识图谱">×</button></header>
+      <div class="kg-controls">
+        <select id="kg-task" aria-label="查看任务图谱"></select>
+        <input id="kg-search" type="search" placeholder="搜索知识或证据号" aria-label="搜索知识或证据号">
+        <button id="kg-reload" type="button">刷新</button>
+        <button id="kg-add" type="button">＋ 记一条</button>
+      </div>
+      <div class="kg-error" id="kg-error" role="status"></div>
+      <div class="kg-layout">
+        <div class="kg-stage" tabindex="0" aria-label="知识节点与依赖关系，可滚动查看">
+          <div class="kg-key"><b id="kg-long">长期认知</b><b id="kg-short">任务图谱</b><span>虚线连接证据</span></div>
+          <svg id="kg-map" role="group" aria-label="双层知识图谱"></svg>
+          <p id="kg-empty" hidden>还没有知识。记下第一条决定，或让执行分支完成一次任务。</p>
+        </div>
+        <aside id="kg-detail" aria-label="知识详情"></aside>
+      </div>
+    </dialog>
     <dialog class="paper-dialog" id="phone">
       <header><h2>手机连接</h2><button id="phone-close" type="button" aria-label="关闭配对窗口">×</button></header>
       <p>手机和电脑连接同一局域网。登录后可查看全部会话、发送消息、审批操作和管理文件。仅在可信网络中开启。</p>

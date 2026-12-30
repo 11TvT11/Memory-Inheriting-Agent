@@ -135,6 +135,21 @@ class ResultStore:
                 return item
         return None
 
+    def file_snapshot(self, ref):
+        """恢复时仅从当前会话和工作区读取原始快照，内容版本由任务图二次核对。"""
+        match = RESULT_ID.fullmatch(ref) if isinstance(ref, str) else None
+        if match:
+            try:
+                record = self._lookup(ref, int(match[1]))
+                if record and record.get("workspace") == self.workspace:
+                    raw = record["content"]
+                    value = json.loads(clean_output(raw, self.secret, max(4096, len(raw)*2)))
+                    if isinstance(value, dict):
+                        return value
+            except (ValueError, TypeError, KeyError, OSError, MemoryError, RecursionError):
+                pass
+        return None
+
     def table_evidence(self, messages, question):
         """仅对最近表格中用户明确点名的行号或编号补充证据，不把回查正文写入下一轮。"""
         ids = set(re.findall(r"(?<![A-Za-z0-9_-])[A-Za-z]{1,10}[-_]?\d{2,16}(?![A-Za-z0-9_-])", question))

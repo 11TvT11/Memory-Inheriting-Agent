@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import stat
+from threading import RLock
 from time import time
 
 if __package__:
@@ -45,9 +46,16 @@ def dependencies(records):
 class StateStore:
     def __init__(self,path):
         self.path = path
+        self.lock = RLock()
 
     @contextmanager
     def transaction(self, write=False):
+        # 同一执行树共享连接入口，避免检查临时日志时另一线程正好提交并移除日志。
+        with self.lock, self._transaction(write) as conn:
+            yield conn
+
+    @contextmanager
+    def _transaction(self, write):
         conn = None
         try:
             _local_entry(self.path.parent,stat.S_ISDIR)

@@ -15,6 +15,7 @@ MAX_TARGET = 120
 MAX_DETAIL = 160
 
 VERBS = {
+    "parallel_read_tasks": "并行只读调查",
     "send_mail": "发送同伴邮件",
     "load_tool_group": "加载工具分类",
     "search_history": "检索历史证据",
