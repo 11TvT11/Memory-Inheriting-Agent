@@ -37,28 +37,33 @@ class DecisionTests(unittest.TestCase):
         events, contexts = [], []
         def worker(bot,messages,emit,tools,max_tokens=None):
             self.assertNotIn("dispatch_task",[t["function"]["name"] for t in tools])
+            if not bot.scope["parallel"]:
+                if messages[-1]["role"]=="user":
+                    return call("parallel_read_tasks", objectives=["A","B"])
+                return {"content":"已汇总"}
+            self.assertNotIn("parallel_read_tasks",[t["function"]["name"] for t in tools])
             contexts.append(bot)
             if messages[-1]["role"]=="user":
                 return call("read_local_file",path="note.txt")
             return {"content":"已核对"}
         with patch.object(ExecutionAgent,"_completion",worker),patch.object(
-                self.bot,"_completion",side_effect=[dispatch(),dispatch("再次独立核对","d2"),
+                self.bot,"_completion",side_effect=[dispatch(),
                                                     {"content":"完成"},{"content":"继续"}]) as main:
             self.bot.reply("查文件",on_tree=events.append)
             self.bot.reply("下一步")
-        self.assertIsNot(contexts[0],contexts[2])
-        for request in main.call_args_list:
+        self.assertEqual(len(set(contexts)),2)
+        for i,request in enumerate(main.call_args_list):
             self.assertNotIn("执行层私有材料",str(request))
             self.assertNotIn("read_local_file",str(request))
             self.assertNotIn("SKILL.md",str(request))
-            self.assertEqual([t["function"]["name"] for t in request.args[2]],["dispatch_task"])
+            self.assertEqual([t["function"]["name"] for t in request.args[2]],[] if i==1 else ["dispatch_task"])
         data = json.loads((self.session.raw/"00000001.json").read_text(encoding="utf8"))
         ids = [m["tool_call_id"] for m in data if m["role"]=="tool"]
-        self.assertEqual(len(set(ids)),2)
-        self.assertEqual(len(data[-1]["task"]["reports"]),2)
+        self.assertEqual(len(set(ids)),3)
+        self.assertEqual(len(data[-1]["task"]["reports"]),1)
         self.assertEqual(events[-1]["status"],"completed")
         tree = read_transcript(self.session)[0][1]["tree"]
-        self.assertEqual([n["depth"] for n in tree],[1,2,3,2,3])
+        self.assertEqual([n["depth"] for n in tree if n["kind"]=="worker"],[2,3,3])
         self.assertNotIn("执行层私有材料",str(tree))
         self.assertNotIn("执行层私有材料",str(self.session.snapshot()))
 

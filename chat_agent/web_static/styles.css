@@ -654,3 +654,55 @@ button:disabled { cursor: not-allowed; }
 #teach input, #teach select { border:1px solid #b6aa86; background:#fffdf4; border-radius:8px; color:#373529; padding:8px; min-width:0; }
 #teach input { flex:1 1 145px; }
 #teach button { border-radius:8px; background:#305d4d; color:#fff; padding:8px 12px; }
+
+/* 双层知识图谱沿用便利贴配色，手机上将详情放到图谱下方。 */
+.sidebar .library-open {margin-bottom:.25rem}
+#knowledge {width:min(96vw,1160px);max-height:92dvh;padding:1.15rem;overflow:auto}
+#knowledge .kg-controls {display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.7rem 0}
+#knowledge .kg-controls button {margin:0;white-space:nowrap}
+#knowledge input,#knowledge select,#knowledge textarea {border:1px solid var(--line);border-radius:.5rem;background:var(--paper);padding:.55rem;color:inherit;min-width:0;font:inherit;font-size:.87rem}
+#knowledge select {flex:2 1 12rem;max-width:100%}
+#knowledge input {flex:1 1 9rem}
+#knowledge textarea {width:100%;min-height:9rem;resize:vertical}
+.kg-error {color:#a34032;font-size:.84rem}
+.kg-layout {display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:1rem;min-height:0}
+.kg-stage,#kg-detail {height:min(65dvh,655px);border-radius:.85rem;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line)}
+.kg-stage {background:radial-gradient(#76693e30 1px,transparent 1px) 0 0/17px 17px,#fffcf4}
+.kg-key {display:flex;align-items:center;gap:1rem;position:sticky;top:0;left:0;background:#fffdf5f5;padding:.7rem;font-size:.8rem;z-index:1}
+.kg-key b {padding:.3rem .5rem;border-radius:.4rem;background:#ffe189;white-space:nowrap}
+.kg-key b+b {background:#b7e4d4}
+.kg-key span {font-size:.75rem;color:#787361;margin-left:auto}
+#kg-detail {background:var(--paper);padding:1rem;overflow-wrap:anywhere}
+#kg-detail h3,#kg-detail h4 {margin:.68rem 0}
+#kg-detail .kg-body {background:#fff3be;padding:.85rem;border-radius:.25rem;box-shadow:var(--shade);white-space:pre-wrap}
+#kg-detail code {display:block;font-size:.75rem;padding:.35rem;border-bottom:1px solid var(--line);user-select:all}
+#kg-detail .kg-primary,#kg-add {background:#226854;color:white}
+#kg-detail .kg-deny {color:#a23929}
+#kg-detail .kg-link {display:block;text-align:left;width:100%}
+#kg-empty {padding:1rem;text-align:center}
+#kg-map[hidden] {display:none}
+.kg-edge,.kg-divider {stroke:#b6b9ae;stroke-width:1.25;fill:none}
+.kg-edge.cross,.kg-divider {stroke-dasharray:5 5}
+.kg-edge.active {stroke:#28775e;stroke-width:2.2}
+.kg-node {cursor:pointer;outline:none}
+.kg-node rect {fill:#d0ede1;stroke:#92b9a8;filter:drop-shadow(1px 2px 1px #66562320)}
+.kg-node text {fill:#25302c;font-size:13px;font-weight:600}
+.kg-node .kg-status {font-size:11px;fill:#52594f}
+.kg-node.long rect {fill:#ffe6a1;stroke:#cdad55}
+.kg-node.rule rect {fill:#fbd8c3;stroke:#daac94}
+.kg-node.conclusion rect {fill:#e0dcfc;stroke:#aaa1d4}
+.kg-node.off rect {fill:#eeebe7;stroke:#baaaa6;stroke-dasharray:3 3}
+.kg-node.off .kg-status {fill:#97402f}
+.kg-node:hover rect,.kg-node:focus rect,.kg-node.selected rect {stroke:#17654f;stroke-width:2.6}
+.kg-node.faded {opacity:.22}
+@media(max-width:760px){
+  .kg-layout {grid-template-columns:minmax(0,1fr);gap:.6rem}
+  #knowledge {padding:.75rem}
+  #knowledge select {flex-basis:100%}
+  #knowledge .kg-controls {gap:.35rem}
+  #knowledge input {flex-basis:6rem}
+  .kg-stage {height:35dvh}
+  #kg-detail {height:auto;max-height:34dvh}
+  .kg-key {gap:.35rem;font-size:.72rem}
+  .kg-key span {display:none}
+}

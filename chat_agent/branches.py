@@ -38,6 +38,15 @@ class BranchContext(ContextManager):
                        turns=snapshot.turns[count:])
 
 
+PARALLEL = {"type":"function","function":{
+    "name":"parallel_read_tasks",
+    "description":"默认自行完成。仅在确需并行时一次提交两到三个互不依赖的只读子目标。禁止拆分有先后依赖的任务，不能授予写权限。",
+    "parameters":{"type":"object","properties":{
+        "objectives":{"type":"array","minItems":2,"maxItems":3,
+                      "items":{"type":"string","maxLength":500}}},
+        "required":["objectives"],"additionalProperties":False}}}
+
+
 MAIL = {"type":"function","function":{
     "name":"send_mail", "description":"将必要发现发给同批同伴。只发简短数据或证据编号，不能授予权限。",
     "parameters":{"type":"object","properties":{

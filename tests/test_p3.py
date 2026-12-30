@@ -42,7 +42,7 @@ class PhaseThreeTests(unittest.TestCase):
         def worker(messages,emit,tools,max_tokens=None):
             names = [s["function"]["name"] for s in tools]
             if messages[-1]["role"]=="user":
-                self.assertEqual(names,["load_tool_group"])
+                self.assertEqual(names,["load_tool_group","parallel_read_tasks"])
                 return call("load_tool_group",groups=["files"])
             if len([m for m in messages if m["role"]=="tool"])==1:
                 self.assertIn("read_local_file",names)

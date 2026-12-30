@@ -33,6 +33,10 @@ class TaskRun:
         self.recent.append({key: item[key] for key in ("name", "target", "status")})
         self.recent = self.recent[-6:]
         self.failures = self.failures + 1 if item["status"] == "error" else 0
+        # 跨分支复用不是后端的重复执行。同一分支内的空转由计划进度限制。
+        if item.get("reused"):
+            self.repeated = 0
+            return
         # 只比较最近操作的参数和结果，调用编号不同不代表有新进展。
         observation = (call.get("function"), result)
         self.repeated = self.repeated + 1 if observation in self.observations else 0
