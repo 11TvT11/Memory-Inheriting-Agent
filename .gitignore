@@ -32,8 +32,9 @@ dist/
 .DS_Store
 Thumbs.db
 
-# 个人本地技能
-/skills/
+# 仅发布随仓库维护的剪纸技能，其他个人技能保留在本地
+/skills/*
+!/skills/paper-cut/
 
 # 调试时生成的临时工作目录和日志
 /tmp*/

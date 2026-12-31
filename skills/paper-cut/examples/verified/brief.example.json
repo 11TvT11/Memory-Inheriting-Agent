@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "header": "纸雕联赛 | 合成样例",
+  "axes": [
+    {
+      "key": "acs",
+      "name": "ACS",
+      "format": "decimal1",
+      "outerOverride": 224,
+      "tieReason": "合成样例：240 并列第 3，无第 4，使用下一档 224。"
+    },
+    {
+      "key": "kd",
+      "name": "KD",
+      "format": "decimal2"
+    },
+    {
+      "key": "adr",
+      "name": "ADR",
+      "format": "decimal1"
+    },
+    {
+      "key": "surv",
+      "name": "存活率",
+      "format": "percent2"
+    },
+    {
+      "key": "a_r",
+      "name": "回合助攻",
+      "format": "decimal4"
+    },
+    {
+      "key": "fk_r",
+      "name": "回合首杀",
+      "format": "decimal4"
+    }
+  ],
+  "teams": [
+    {
+      "id": "PINE",
+      "label": "PINE",
+      "tag": "晋级",
+      "logo": "pine-mark.png"
+    },
+    {
+      "id": "KITE",
+      "label": "KITE",
+      "tag": "参赛",
+      "logo": "kite-mark.png"
+    }
+  ],
+  "players": [
+    {
+      "team": "PINE",
+      "name": "ALTO",
+      "vals": [
+        248,
+        1.25,
+        153,
+        0.351,
+        0.34,
+        0.185
+      ],
+      "compRank": 1,
+      "portrait": "alto.png",
+      "highlight": "alto-feature.png"
+    },
+    {
+      "team": "PINE",
+      "name": "BRIO",
+      "vals": [
+        243,
+        1.18,
+        151,
+        0.393,
+        0.44,
+        0.157
+      ],
+      "compRank": 2,
+      "portrait": "brio.png",
+      "highlight": "brio-feature.png"
+    },
+    {
+      "team": "PINE",
+      "name": "COVE",
+      "vals": [
+        240,
+        1.12,
+        145,
+        0.315,
+        0.37,
+        0.169
+      ],
+      "compRank": 3,
+      "portrait": "cove.png"
+    },
+    {
+      "team": "KITE",
+      "name": "DUNE",
+      "vals": [
+        240,
+        1.09,
+        137,
+        0.299,
+        0.31,
+        0.135
+      ],
+      "compRank": 4,
+      "portrait": "dune.png"
+    },
+    {
+      "team": "KITE",
+      "name": "ECHO",
+      "vals": [
+        224,
+        0.91,
+        124,
+        0.275,
+        0.23,
+        0.099
+      ],
+      "compRank": 5,
+      "portrait": "echo.png"
+    },
+    {
+      "team": "KITE",
+      "name": "FERN",
+      "vals": [
+        171,
+        0.76,
+        103,
+        0.181,
+        0.09,
+        0.034
+      ],
+      "compRank": 6,
+      "portrait": "fern.png"
+    }
+  ],
+  "selectedTeams": [
+    "PINE",
+    "KITE"
+  ],
+  "audio": null,
+  "displayScale": 0.6,
+  "cover": {
+    "title": "纸雕联赛",
+    "subtitle": "六维总览",
+    "subject": "PINE/ALTO"
+  }
+}

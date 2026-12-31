@@ -1,0 +1,48 @@
+{
+  "fps": 30,
+  "frames": 828,
+  "motion": [
+    {
+      "id": "PINE/ALTO",
+      "variant": "first",
+      "start": 162,
+      "end": 180,
+      "hold": 195
+    },
+    {
+      "id": "PINE/BRIO",
+      "variant": "return",
+      "start": 321,
+      "end": 338,
+      "hold": 357
+    },
+    {
+      "id": "PINE/COVE",
+      "variant": "direct",
+      "start": 399,
+      "end": 415,
+      "hold": 447
+    },
+    {
+      "id": "KITE/DUNE",
+      "variant": "first",
+      "start": 576,
+      "end": 594,
+      "hold": 609
+    },
+    {
+      "id": "KITE/ECHO",
+      "variant": "direct",
+      "start": 651,
+      "end": 667,
+      "hold": 699
+    },
+    {
+      "id": "KITE/FERN",
+      "variant": "direct",
+      "start": 741,
+      "end": 757,
+      "hold": 789
+    }
+  ]
+}

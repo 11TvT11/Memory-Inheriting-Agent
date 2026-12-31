@@ -290,7 +290,7 @@ DEEPSEEK_API_KEY=在这里填写你的密钥
 
 网页审批请核对动作、目标路径和参数，再点「批准本次操作」。等待超过 240 秒会超时。命令行需要按提示准确输入 `YES`。一次批准只针对当次操作。
 
-`.env`、`memory/`、`logs/`、`imports/`、`exports/`、`outputs/` 和 `skills/` 默认由 Git 忽略。**本地记录可能包含原文，且未加密。** 分享日志、导出文件或会话目录前请先检查敏感信息。
+`.env`、`memory/`、`logs/`、`imports/`、`exports/`、`outputs/` 和除 `skills/paper-cut/` 外的本地技能默认由 Git 忽略。**本地记录可能包含原文，且未加密。** 分享日志、导出文件或会话目录前请先检查敏感信息。
 
 <details>
 <summary>手机接力与局域网配对</summary>
@@ -342,9 +342,9 @@ DEEPSEEK_API_KEY=在这里填写你的密钥
 <details>
 <summary>接入本地技能和可选的剪纸视频模板</summary>
 
-技能放在 `skills/<名称>/SKILL.md`。该目录由本机维护，Git 仓库不附带这些技能。技能文档为执行层提供操作说明，能执行哪些动作仍由程序注册的工具和权限决定。
+技能放在 `skills/<名称>/SKILL.md`。仓库附带[剪纸视频技能](skills/paper-cut/README.md)，其余个人技能由本机维护。技能文档为执行层提供操作说明，能执行哪些动作仍由程序注册的工具和权限决定。
 
-剪纸视频需要另备 `skills/paper-cut/template/`、示例脚本及模板依赖，包括 Node.js、FFmpeg、ffprobe、GSAP、Hyperframes、浏览器和字体。可以先问“检查剪纸视频制作环境，列出缺失项，先不要渲染”。
+仓库包含剪纸视频模板和合成示例。运行时需另备依赖，包括 Node.js、FFmpeg、ffprobe、GSAP、Hyperframes、浏览器和字体。可以先问“检查剪纸视频制作环境，列出缺失项，先不要渲染”。
 
 制作时提供标题、选手照片、队标、六维评分与排名，以及有权使用的音乐或明确要求静音。已有 `brief.json` 时一并提供素材位置。按提示检查并批准构建、预检和渲染，默认到 `outputs/paper-cut/` 查找产物。
 

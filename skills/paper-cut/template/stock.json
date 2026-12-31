@@ -1,0 +1,98 @@
+{
+  "shared": {
+    "desk": {
+      "src": "Desk.png",
+      "x": 0,
+      "y": 0
+    },
+    "plaque": {
+      "src": "Plaque.png",
+      "x": 27,
+      "y": 67
+    },
+    "goldUnder": {
+      "src": "gold-under.png",
+      "x": 1092,
+      "y": 107
+    },
+    "goldOver": {
+      "src": "gold-over.png",
+      "x": 1145,
+      "y": 497
+    },
+    "goldDisk": {
+      "src": "gold-disk.png",
+      "x": 1153,
+      "y": 172
+    },
+    "goldFiber": {
+      "src": "gold-radar-fiber.png",
+      "x": 220,
+      "y": 204
+    },
+    "teamUnder": {
+      "src": "team-under.png",
+      "x": 1092,
+      "y": 107
+    },
+    "teamOver": {
+      "src": "team-over.png",
+      "x": 1145,
+      "y": 497
+    },
+    "teamDisk": {
+      "src": "team-disk.png",
+      "x": 1153,
+      "y": 172
+    },
+    "teamFiber": {
+      "src": "team-radar-fiber.png",
+      "x": 220,
+      "y": 204
+    },
+    "legend": {
+      "src": "Radar-legend.png",
+      "x": 861,
+      "y": 934
+    },
+    "topFlag": {
+      "src": "Top-One.png",
+      "x": 1637,
+      "y": 162
+    }
+  },
+  "intro": {
+    "green": {
+      "src": "Intro-green.png",
+      "x": 134,
+      "y": 94
+    },
+    "blue": {
+      "src": "Intro-blue.png",
+      "x": 104,
+      "y": 117
+    },
+    "disk": {
+      "src": "Intro-disk.png",
+      "x": 234,
+      "y": 227
+    },
+    "stars": {
+      "src": "Intro-stars.png",
+      "x": 179,
+      "y": 328
+    }
+  },
+  "hero": {
+    "under": {
+      "src": "Hero-gold.png",
+      "x": 547,
+      "y": 98
+    },
+    "blue": {
+      "src": "Hero-blue.png",
+      "x": 572,
+      "y": 73
+    }
+  }
+}
