@@ -3,7 +3,9 @@
 import json
 import logging
 import os
+import re
 import time
+from copy import deepcopy
 from uuid import uuid4
 from contextlib import nullcontext
 from pathlib import Path
@@ -67,6 +69,17 @@ MAX_TOOL_CALLS = 30
 MAX_AUTO_CONTINUATIONS = 10
 MAX_OVERFLOW_RETRIES = 2
 BASE_TOOLS = REGISTRY.schemas
+READ_CLI_ACTIONS = ("list_directory", "file_info", "python_version", "git_version")
+
+
+def readonly_cli_schema():
+    """只读工作区调查可列目录，但不能借用同名工具创建文件。"""
+    tool = deepcopy(REGISTRY.entries["run_cli"].schema)
+    tool["function"]["description"] = "只读查询工作区目录、文件属性或版本。"
+    tool["function"]["parameters"]["properties"]["action"]["enum"] = list(READ_CLI_ACTIONS)
+    return tool
+
+
 GOAL_TOOL = {
     "type": "function",
     "function": {
@@ -229,8 +242,10 @@ class ExecutionAgent(ModelClient):
 
             plan = BranchPlan(snapshot, scope["contract"], self._api_key, save_plan)
             # 自动回查、恢复和简单任务沿用本地计划，避免挤占最后的交付额度。
-            if plan.strict and not selection and not scope["automatic"] and not recovery and not scope["batch"].paused.is_set():
-                planning = plan.planning_input(text, snapshot)
+            needs_planning = plan.prepare(text if not scope.get("parallel") else plan.target,
+                                          bool(selection), bool(scope["automatic"] or recovery))
+            if needs_planning and not scope["batch"].paused.is_set():
+                planning = plan.planning_input(text, snapshot, scope.get("knowledge", ()))
                 if context._input_size(planning, []) < budget:
                     try:
                         proposal = main(planning, lambda _: None, [])
@@ -271,7 +286,9 @@ class ExecutionAgent(ModelClient):
             tools.append(evidence.SEARCH)
         if scope and scope.get("readonly"):
             tools = [t for t in tools if t["function"]["name"] in READ_ONLY]
-            prompt += "\n这是独立只读任务。只执行合同中的这一项，用户消息为整体背景，其他执行者负责其余部分。禁止写入或请求审批。"
+            if scope.get("directory_read") and not scope.get("parallel"):
+                tools.append(readonly_cli_schema())
+            prompt += "\n这是独立只读任务。只执行本次目标，禁止写入或请求审批。"
         self.catalog = Catalog(tools, bool(lookup)) if scope else None
         if scope:
             self.catalog.groups.update(plan.groups)
@@ -407,7 +424,7 @@ class ExecutionAgent(ModelClient):
                     task_graph.refresh()
                     key = selection.data.prefix + "selection"
                     if (task_graph.graph.get(key) and len(selection.data.refs) == len(plan.sources)
-                            and plan.supports(plan.target, plan.sources)
+                            and plan.supports(plan.target, plan.sources) and plan.supports(plan.request, plan.sources)
                             and all(plan.supports(c, plan.sources) for c in plan.checks.values())):
                         scope["derived"] = [key]
                         override_answer = doc.get("summary", answer).strip()
@@ -591,7 +608,11 @@ class ExecutionAgent(ModelClient):
         elif self.scope and self.scope.get("parallel") and name=="send_mail":
             result = self.scope["batch"].mail(self.scope["peer"],function.get("arguments"))
         elif self.scope and self.scope.get("readonly") and start_info["name"] not in READ_ONLY:
-            result = {"error":"并行任务只允许只读查询，请交回主会话另行安排。"}
+            if (name=="run_cli" and self.scope.get("directory_read") and not self.scope.get("parallel")
+                    and document(function.get("arguments")).get("action") in READ_CLI_ACTIONS):
+                result = self._run_tool(call, results, text, None)
+            else:
+                result = {"error":"只读任务不允许此操作，请交回主会话另行安排。"}
         elif self.scope and name=="save_session_goal" and not self.scope["goal_update"]:
             result = {"error":"当前任务没有获得修改主会话目标的委托。"}
         elif self.scope and name == "load_tool_group":
@@ -819,6 +840,16 @@ class ChatAgent(ModelClient):
                 raise ChatError("每个目标只能派遣一个执行分支。")
             call = calls[0]
             plan = decision.contract(call)
+            # 恢复权限和依据由宿主从用户原文与归档生成，不从派遣参数获取。
+            resuming = bool(branch and not step and not consumed)
+            refs = re.findall(r"第\s*([1-9][0-9]{0,7})\s*轮", text)
+            if resuming:
+                refs.insert(0, str(branch["turn"]))
+            lineage = ",".join(dict.fromkeys(refs))
+            # 任务板留存依赖关系，发给执行分支的委托仍然只有目标。
+            record = {"objective":clean_output(plan["objective"], self._api_key, 1200)}
+            if lineage:
+                record["depends_on"] = lineage
             key = call.get("id")
             if not isinstance(key,str) or not key or key in seen:
                 raise ChatError("无效或重复的派遣编号。")
@@ -856,7 +887,7 @@ class ChatAgent(ModelClient):
                     return None
                 node = tree.start(tree.root,plan["objective"],"worker")
                 if board:
-                    board.progress(plan=plan,node=node["id"])
+                    board.progress(plan=record,node=node["id"])
                 checkpoint("已派遣")
                 peer = "1"
                 node.update(peer=peer,batch=batch.key)
@@ -871,7 +902,7 @@ class ChatAgent(ModelClient):
                 if board and context.invalid:
                     instructions["历史依据已过期的轮次"] = sorted(context.invalid)[-64:]
                 if board:
-                    links = board.db.lineage(plan.get("depends_on",""))
+                    links = board.db.lineage(lineage)
                     for link in links:
                         if link["turn"] in context.invalid:
                             link["basis"]=["依据失效，须重新核查"]
@@ -887,12 +918,13 @@ class ChatAgent(ModelClient):
                 scope = dict(state,node=node,history=history and not step,
                              fresh=bool(refresh or "强制重读" in text or "不使用缓存" in text),
                              contract=plan,automatic=not step and (history or refresh or branch),
-                             inherited=inherited,batch=batch,peer=peer,objective=plan["objective"],
+                             inherited=inherited,knowledge=notes if board else (),batch=batch,peer=peer,objective=plan["objective"],
                              instructions=json.dumps(instructions,ensure_ascii=False),
                              goal=state["goal"] or snapshot.goal,parallel=False,
                              wake=wake, runtime=runtime, stats=stats, stores=stores, consumed=consumed,
-                             goal_update=plan.get("goal_update")=="yes" and plan.get("parallel_read")!="yes",
-                             readonly=plan.get('parallel_read')=='yes',
+                             goal_update=decision.goal_requested(text) and not resuming,
+                             readonly=resuming or text.strip().startswith(("只读","请只读")),
+                             directory_read=not resuming,
                              preload=experience.preload(query) if experience else [])
                 if experience and not step and not consumed and not prior and not branch and not history:
                     scope["workflow"] = experience.replay(text)
@@ -914,7 +946,7 @@ class ChatAgent(ModelClient):
                 worker,product,events = outcome
                 scope = worker.scope
                 node = scope["node"]
-                contracts.append({k:clean_output(v,self._api_key,1200) for k,v in plan.items()})
+                contracts.append(record)
                 delegated = True
                 if scope["goal"] != snapshot.goal:
                     state["goal"] = scope["goal"]

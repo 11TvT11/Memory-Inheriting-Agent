@@ -25,7 +25,7 @@ RESEARCH = """## 联网与数据
 结构化提取或导出用 extract_web_table。只传已核实的网址或本轮用户明确指定的完整 html_file，二选一。区分预览与全表，导出成功后才给 CSV 路径。"""
 
 DEVELOPMENT = """## 本地工作
-先用只读 run_cli 和 read_local_file 核对目录、现有代码及约束。外部素材通过 copy_external_readonly 只读复制到 imports/，不覆盖文件。按需用 edit_code 创建或局部修改文本，包括其他工作区的配置文件。保留用户改动，避免要求用户手动建空文件。验证使用固定 run_project_tests，准确报告跳过和失败。"""
+先用只读 run_cli 和 read_local_file 核对目录、现有代码及约束。外部素材通过 copy_external_readonly 只读复制到 imports/，不覆盖文件。新建源码用 write_code 提交完整内容，已有文件用 edit_code 精确修改文本，包括其他工作区的配置文件。保留用户改动，避免要求用户手动建空文件。验证使用固定 run_project_tests，准确报告跳过和失败。"""
 
 SCHEDULE = """## 赛程
 号角近期比赛默认指无畏契约，从北京时间今天起共 5 天，用户指定的日期和赛区优先。先搜索号角，再用 read_haojiao_schedule 核对日历，即使搜索无精确链接也要核查。除非限定来源，缺失日期用 read_schedule 的 start_on 补查 VLR.gg 或核实官方赛程。

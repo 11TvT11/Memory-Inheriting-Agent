@@ -7,7 +7,7 @@ from typing import Callable, Optional
 
 if __package__:
     from .tool_results import READ_RESULT_TOOL
-    from .dev_tools import EDIT_TOOL, TEST_TOOL, edit_code, run_project_tests
+    from .dev_tools import WRITE_TOOL, write_code, EDIT_TOOL, TEST_TOOL, edit_code, run_project_tests
     from .haojiao_schedule import HAOJIAO_SCHEDULE_TOOL, read_haojiao_schedule
     from .local_skills import LIST_SKILLS_TOOL, READ_SKILL_TOOL, list_local_skills, read_local_skill
     from .paper_cut import PAPER_CUT_TOOL, run_paper_cut
@@ -20,7 +20,7 @@ if __package__:
     from .web_search import WEB_SEARCH_TOOL, web_search
 else:
     from tool_results import READ_RESULT_TOOL
-    from dev_tools import EDIT_TOOL, TEST_TOOL, edit_code, run_project_tests
+    from dev_tools import WRITE_TOOL, write_code, EDIT_TOOL, TEST_TOOL, edit_code, run_project_tests
     from haojiao_schedule import HAOJIAO_SCHEDULE_TOOL, read_haojiao_schedule
     from local_skills import LIST_SKILLS_TOOL, READ_SKILL_TOOL, list_local_skills, read_local_skill
     from paper_cut import PAPER_CUT_TOOL, run_paper_cut
@@ -133,6 +133,7 @@ REGISTRY = ToolRegistry([
     ToolSpec(FILE_TOOL, lambda c, a: read_local_file(**a, secret=c.secret, root=c.root)),
     ToolSpec(CLI_TOOL, lambda c, a: run_cli(**a, **c.private_args()), record=True),
     ToolSpec(COPY_EXTERNAL_TOOL, lambda c, a: copy_external_readonly(**a, **c.private_args()), record=True),
+    ToolSpec(WRITE_TOOL, lambda c, a: write_code(**a, policy=c.policy, **c.private_args()), record=True),
     ToolSpec(EDIT_TOOL, lambda c, a: edit_code(**a, policy=c.policy, **c.private_args()), record=True),
     ToolSpec(TEST_TOOL, lambda c, a: run_project_tests(**a, **c.private_args()), record=True),
     ToolSpec(LIST_SKILLS_TOOL, lambda c, a: list_local_skills(**a, secret=c.secret)),

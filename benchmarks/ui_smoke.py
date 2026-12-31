@@ -34,7 +34,22 @@ def test(page, server, release):
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         if "--preview" in sys.argv:
             page.screenshot(path=str(ROOT/"docs"/("preview-%d.png"%width)))
+    # 创建和保存后不刷新、不重新输入，控件也应立即恢复。
+    page.click("#new-session")
+    page.fill("#new-session-workspace",str(ROOT/"benchmarks"))
+    page.click("#confirm-new-session")
+    page.wait_for_selector("#new-session-dialog",state="hidden")
+    assert page.is_enabled("#edit-session") and page.is_enabled("#new-session")
     page.fill("#message-input","检查文件")
+    page.click("#edit-session")
+    page.fill("#settings-workspace",str(ROOT))
+    page.click("#save-settings")
+    page.wait_for_selector("#settings-dialog",state="hidden")
+    assert page.is_enabled("#edit-session") and page.is_enabled("#send-message")
+    assert page.input_value("#message-input")=="检查文件"
+    page.click("#edit-session")
+    assert Path(page.input_value("#settings-workspace"))==ROOT
+    page.click("#cancel-settings")
     page.click("#send-message")
     page.wait_for_selector("#update-line")
     page.fill("#message-input","仅返回版本")

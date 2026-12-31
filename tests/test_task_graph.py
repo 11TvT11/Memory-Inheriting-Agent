@@ -128,7 +128,7 @@ class FileGraphTests(unittest.TestCase):
     def test_same_goal_different_reason_reuses_report(self):
         bot = ChatAgent("test-key",session=self.session)
         def dispatch(i):
-            return dict(tool_calls=[named_call(i,"dispatch_task",objective="读取 a.txt",rationale=i)])
+            return dict(tool_calls=[named_call(i,"dispatch_task",objective="读取 a.txt")])
         worker = [dict(tool_calls=[self.call]),dict(content="报价12元")]
         with patch.object(bot,"_completion",side_effect=[dispatch("d1"),dispatch("d2"),dict(content="12元")]), \
                 patch.object(ExecutionAgent,"_completion",side_effect=worker) as invoke:
@@ -138,8 +138,7 @@ class FileGraphTests(unittest.TestCase):
     def test_internal_proof_never_changes_product(self):
         (self.root/"b.txt").write_text("库存8",encoding="utf8")
         bot = ChatAgent("test-key",session=self.session)
-        dispatch = dict(tool_calls=[named_call("d","dispatch_task",objective="读取 a.txt 和 b.txt",
-                                              acceptance="核对两份凭据")])
+        dispatch = dict(tool_calls=[named_call("d","dispatch_task",objective="读取 a.txt 和 b.txt")])
         worker = [dict(content="{}"),dict(tool_calls=[self.call,named_call("b","read_local_file",path="b.txt")]),
                   dict(content="12,8"),dict(content=json.dumps({"C1":["E1","E2"]}))]
         with patch.object(bot,"_completion",side_effect=[dispatch,dict(content="12,8")]) as main, \

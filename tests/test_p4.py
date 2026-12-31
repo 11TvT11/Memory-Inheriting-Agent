@@ -177,9 +177,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn(item["lesson"],self.library.hints("decision","文件"))
 
     def test_readonly_serial_fallback(self):
-        plan=named_call("A","dispatch_task",objective="A",parallel_read="yes")
+        plan=named_call("A","dispatch_task",objective="A")
         with patch.object(self.bot,"_completion",side_effect=[{"tool_calls":[plan]},{"content":"完成"}]), \
                 patch.object(ExecutionAgent,"_completion",side_effect=[
                     call("run_cli",action="create_empty_file",path="x.md"),{"content":"拒绝"}]):
-            self.bot.reply("核对",on_approve=lambda _:self.fail("只读任务不能申请写权限"))
+            self.bot.reply("只读核对",on_approve=lambda _:self.fail("只读任务不能申请写权限"))
         self.assertFalse((self.root/"x.md").exists())

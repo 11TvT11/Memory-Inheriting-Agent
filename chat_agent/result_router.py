@@ -19,7 +19,7 @@ DIRECT_LIMIT = 5000
 LARGE_LIMIT = 15000
 MAX_CHILD_CALLS = 8
 MAX_PARTS = 4
-EXACT_TOOLS = {"edit_code", "copy_external_readonly", "save_session_goal", "run_paper_cut"}
+EXACT_TOOLS = {"write_code", "edit_code", "copy_external_readonly", "save_session_goal", "run_paper_cut"}
 EXACT_FIELDS = (
     "ok", "status", "action", "job_id", "returncode", "path", "project_path", "mp4_path",
     "cover_path", "csv_path", "destination", "qa_plan_path", "cover_thumb_path", "source_url", "requested_url", "source", "title", "section",

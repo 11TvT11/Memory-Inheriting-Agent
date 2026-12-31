@@ -470,6 +470,7 @@ button:disabled { cursor: not-allowed; }
 .approval-details dt { color: var(--muted); font-weight: 600; }
 .approval-details dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #approval-effect { max-height: min(42dvh, 24rem); overflow: auto; overscroll-behavior: contain; }
+.approval-details[data-operation="write_code"] #approval-effect,
 .approval-details[data-operation="edit_code"] #approval-effect { font-family: Consolas, ui-monospace, monospace; font-size: .8rem; }
 .approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-top: 1rem; }
 .primary-button, .secondary-button { min-height: 2.75rem; padding: .52rem .87rem; border: 1px solid var(--line); border-radius: .56rem; font-size: .88rem; font-weight: 650; }

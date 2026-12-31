@@ -23,6 +23,38 @@ class WorkspaceCase(unittest.TestCase):
 
 
 class EditCodeTests(WorkspaceCase):
+    def test_write_code_requires_approval_and_never_overwrites(self):
+        from chat_agent.tool_registry import REGISTRY, ToolContext
+        from chat_agent.capabilities import receipt
+        from chat_agent.execution_runtime import READ_ONLY
+        from test_agent import named_call
+        ctx = ToolContext("test-key",self.root,self.approve,"project","新建代码",{},None)
+        call = named_call("w","write_code",path=self.relative,content="VALUE = 1\n")
+        self.assertNotIn("write_code",READ_ONLY)
+        self.approve.side_effect = [False,True]
+        self.assertEqual(REGISTRY.execute(call,ctx)["status"],"denied")
+        self.assertFalse(self.target.exists())
+        result = REGISTRY.execute(call,ctx)
+        self.assertEqual(result["action"],"write_code")
+        self.assertEqual(self.approve.call_args.args[0].action,"write_code")
+        self.assertIn("+VALUE = 1",self.approve.call_args.args[0].effect)
+        self.assertEqual(receipt("write_code",result,self.root)["kind"],"file")
+        self.assertIn("error",REGISTRY.execute(call,ctx))
+        self.assertEqual(self.target.read_text(),"VALUE = 1\n")
+        self.assertEqual(self.approve.call_count,2)
+
+    def test_write_code_rechecks_after_approval(self):
+        def concurrent_creation(request):
+            self.target.write_text("original")
+            return True
+        with self.assertRaises(ToolError):
+            dev.write_code(self.relative,"new",approve=concurrent_creation,root=self.root)
+        self.assertEqual(self.target.read_text(),"original")
+        for name in ("../outside.py","chat_agent/agent.py"):
+            with self.assertRaises(ToolError):
+                dev.write_code(name,"new",approve=self.approve,root=self.root)
+        self.approve.assert_not_called()
+
     def test_each_call_requires_its_own_explicit_approval_with_exact_diff(self):
         self.assertEqual(dev.edit_code(self.relative, new_text="VALUE = 1\n", root=self.root)["status"], "denied")
         self.approve.side_effect = [False, True, 1, True]

@@ -129,14 +129,13 @@ class BranchTests(unittest.TestCase):
         path=self.root/"plan.txt"
         path.write_text("付费",encoding="utf8")
         for i in range(1,5):
-            plan=named_call("x","dispatch_task",objective="成本",depends_on=str(i-1) if i in (2,3) else "",
-                            rationale="账单依据")
+            plan=named_call("x","dispatch_task",objective="成本")
             results=[{"content":"已调查"}]
             if i==1:
                 results.insert(0,call("read_local_file",path=path.name))
             with patch.object(self.agent,"_completion",side_effect=[{"tool_calls":[plan]},{"content":"完成"}]), \
                     patch.object(ExecutionAgent,"_completion",side_effect=results):
-                self.agent.reply("核对成本"+str(i))
+                self.agent.reply("核对成本"+str(i)+(f"依据第{i-1}轮" if i in (2,3) else ""))
         self.assertEqual([item["turn"] for item in self.board.db.lineage("3")],[3,2,1])
         path.write_text("免费",encoding="utf8")
         self.assertEqual(self.board.db.stale(self.root,"test-key"),{1,2,3})

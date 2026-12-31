@@ -55,6 +55,22 @@ EDIT_TOOL = {"type": "function", "function": {
         "additionalProperties": False,
     },
 }}
+WRITE_TOOL = {"type":"function","function":{
+    "name":"write_code",
+    "description":"仅新建代码文件。父目录须存在，按工作区写入范围逐次审批完整差异。已有文件请用 edit_code。不会执行代码。",
+    "parameters":{"type":"object","properties":{
+        "path":{"type":"string","description":"工作区相对文件路径"},
+        "content":{"type":"string","description":"新文件的完整源码"}},
+        "required":["path","content"],"additionalProperties":False}}}
+
+
+def write_code(path, content, *, approve=None, secret="", root=PROJECT_ROOT, policy="project"):
+    """只允许独占创建，复用编辑工具的路径检查、差异审批和写入前复核。"""
+    if not isinstance(content,str) or not content.strip():
+        raise ToolError("请提供非空的完整源码。")
+    return _change_code(path, None, content, approve, secret, root, policy, "write_code")
+
+
 TEST_TOOL = {"type": "function", "function": {
     "name": "run_project_tests",
     "description": (
@@ -184,6 +200,10 @@ def _diff(relative, original, updated, create, secret):
 
 def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root=PROJECT_ROOT, policy="project"):
     """逐次审批差异后，创建新文件或替换唯一匹配的文本片段。"""
+    return _change_code(path, old_text, new_text, approve, secret, root, policy, "edit_code")
+
+
+def _change_code(path, old_text, new_text, approve, secret, root, policy, operation):
     denied = {"status": "denied", "message": "未获得本次用户确认；没有执行写入。"}
     if not callable(approve):
         return denied
@@ -213,7 +233,7 @@ def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root
     except OSError:
         raise ToolError("无法检查目标文件，未执行写入。") from None
 
-    if approve(Approval("edit_code", str(target), effect)) is not True:
+    if approve(Approval(operation, str(target), effect)) is not True:
         return denied
 
     def recheck():
@@ -253,7 +273,7 @@ def edit_code(path, old_text=None, new_text='', *, approve=None, secret='', root
                             "请在普通终端重启服务后重试。") from None
         except OSError:
             raise ToolError("无法完成已批准的写入，请检查目标文件状态。") from None
-    return {"status": "created" if create else "updated", "path": relative, "action": "edit_code"}
+    return {"status": "created" if create else "updated", "path": relative, "action": operation}
 
 
 def _test_location(root, secret):

@@ -301,6 +301,8 @@
     ui.newDialog.close();
     setConversation(null);
     restoreDraft();
+    // 恢复草稿不会触发输入事件，解除弹窗锁后需主动更新按钮。
+    syncControls();
     ui.status.textContent = '已创建会话。';
     if (!mobile.matches && !ui.input.disabled) ui.input.focus({ preventScroll: true });
   }
@@ -353,6 +355,7 @@
     ui.saveSettings.disabled = ui.cancelSettings.disabled = false;
     state.dialog = null;
     ui.settingsDialog.close();
+    syncControls();
     ui.status.textContent = '会话设置已保存。';
     ui.main.focus({ preventScroll: true });
   }
@@ -865,7 +868,7 @@
     closeDrawer(false);
     state.approval = { id: event.id, sending: false };
     ui.dialog.querySelector('.approval-details').dataset.operation = event.action;
-    const labels = { edit_code: '写入代码', run_project_tests: '运行项目测试', make_directory: '新建目录', create_empty_file: '新建空文件',
+    const labels = { write_code: '新建代码', edit_code: '写入代码', run_project_tests: '运行项目测试', make_directory: '新建目录', create_empty_file: '新建空文件',
       paper_cut_preflight: '剪纸素材预检', paper_cut_build: '构建剪纸工程', paper_cut_demo: '构建虚构样例', paper_cut_render: '渲染剪纸视频' };
     ui.action.textContent = Object.prototype.hasOwnProperty.call(labels, event.action) ? labels[event.action] : event.action || '—';
     ui.path.textContent = event.path || '—';

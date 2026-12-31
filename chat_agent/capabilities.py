@@ -13,7 +13,7 @@ GROUPS = {
     "files": ("查看目录、读文件、文件属性、创建与导入", "read_local_file run_cli copy_external_readonly"),
     "web": ("联网搜索与网页读取", "web_search read_web_page"),
     "events": ("比赛赛程、网页表格计算与导出", "read_schedule read_haojiao_schedule extract_web_table"),
-    "code": ("修改代码与项目测试", "edit_code run_project_tests"),
+    "code": ("新建或修改代码与项目测试", "write_code edit_code run_project_tests"),
     "skills": ("枚举技能、按名称读取技能说明", "list_local_skills read_local_skill"),
     "video": ("剪纸视频检查、构建和渲染", "run_paper_cut"),
     "history": ("历史检索、原文回查与目标记录", "search_history read_tool_result save_session_goal"),
@@ -67,7 +67,7 @@ def receipt(name, result, workspace):
     """仅从宿主工具的固定输出字段核验产物，忽略模型文字和网页正文。"""
     if not isinstance(result,dict) or "error" in result:
         return
-    key = {"edit_code":"path","run_cli":"path","copy_external_readonly":"destination",
+    key = {"write_code":"path","edit_code":"path","run_cli":"path","copy_external_readonly":"destination",
            "extract_web_table":"csv_path"}.get(name)
     if name=="run_paper_cut":
         key="delivered" if result.get("delivered") else "mp4_path"

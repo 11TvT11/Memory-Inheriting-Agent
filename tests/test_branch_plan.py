@@ -9,18 +9,42 @@ from chat_agent.agent import ChatAgent, ExecutionAgent
 from chat_agent.branch_plan import BranchPlan
 from chat_agent.branches import BranchContext
 from chat_agent.decision import TaskTree
+from chat_agent import decision
 from chat_agent.memory import MemoryStore, Snapshot
 from chat_agent.task_board import TaskBoard
 from test_agent import named_call
 
 
 class PlanTests(unittest.TestCase):
+    def test_dispatch_only_accepts_objective(self):
+        schema = decision.DISPATCH["function"]["parameters"]
+        self.assertEqual(set(schema["properties"]),{"objective"})
+        for extra in ("constraints","acceptance","goal_update","depends_on","parallel_read","rationale"):
+            with self.assertRaises(decision.ChatError):
+                decision.contract(named_call("d","dispatch_task",objective="核查",**{extra:"yes"}))
+        for response in (decision.history_dispatch(),decision.refresh_dispatch(),
+                         decision.resume_dispatch(dict(objective="继续",turn=1))):
+            self.assertEqual(set(decision.contract(response["tool_calls"][0])),{"objective"})
+        self.assertTrue(decision.goal_requested("请更新会话目标为交付代码"))
+        self.assertFalse(decision.goal_requested("不要更新会话目标"))
+
+    def test_child_cannot_relax_user_file_requirements(self):
+        plan = BranchPlan(self.snapshot,dict(objective="生成代码"),"test-key",self.saved.append)
+        plan.prepare("新建 b.py")
+        proposal = dict(local="生成代码",steps=["查样例"],checks=["查样例"])
+        self.assertTrue(plan.revise(proposal,initial=True))
+        self.assertFalse(plan.revise(proposal,initial=True))
+        plan.observe(named_call("f","read_local_file"),dict(name="read_local_file",status="ok",target="b.py"),
+                     dict(path="b.py"),"ref","内容")
+        self.assertFalse(plan.accept(dict(summary="已生成",proof={"C1":["E1"]})))
+
     def setUp(self):
         self.saved = []
         history = [(37, [{"role":"user", "content":"若乙降价，重新评估乙。"}])]
         self.snapshot = Snapshot("只读", "", 0, history)
-        self.plan = BranchPlan(self.snapshot, dict(objective="检查材料", acceptance="读取 a.txt\n读取 b.txt"),
+        self.plan = BranchPlan(self.snapshot, dict(objective="检查材料"),
                                "test-key", self.saved.append)
+        self.plan.revise(dict(local="检查材料",steps=["核对文件"],checks=["读取 a.txt","读取 b.txt"]),initial=True)
 
     def read(self, name, status="ok"):
         call = named_call(name, "read_local_file", path=name)
@@ -112,6 +136,7 @@ class PlanTests(unittest.TestCase):
         self.assertIsNone(self.plan.reuse(named_call("three","read_tool_result",result_id="x",offset=20)))
 
     def test_planning_can_only_select_known_groups(self):
+        self.plan = BranchPlan(self.snapshot,dict(objective="检查材料"),"test-key",self.saved.append)
         proposal = dict(local="核对报价", steps=["读取报价"], groups=["files"])
         self.assertTrue(self.plan.revise(proposal, initial=True))
         self.assertEqual(self.plan.groups, ["files"])
@@ -120,6 +145,25 @@ class PlanTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_write_code_with_child_checks_and_approval(self):
+        dispatch = dict(tool_calls=[named_call("d","dispatch_task",objective="编写示例模块")])
+        proposed = dict(local="新建示例",steps=["写入文件"],checks=["新建 example.py"],groups=["code"])
+        code = "VALUE = 42\n"
+        write = dict(tool_calls=[named_call("w","write_code",path="example.py",content=code)])
+        proof = dict(summary="已创建",proof={"C1":["E1"]})
+        approvals = []
+        with patch.object(self.agent,"_completion",side_effect=[dispatch,dict(content="完成")]) as main, patch.object(
+                ExecutionAgent,"_completion",side_effect=[dict(content=json.dumps(proposed)),write,
+                                                         dict(content=json.dumps(proof))]) as worker:
+            self.agent.reply("新建 example.py",on_approve=lambda req: approvals.append(req) is None)
+        self.assertEqual([r.action for r in approvals],["write_code"])
+        self.assertEqual((self.agent.workspace/"example.py").read_text(),code)
+        self.assertNotIn("VALUE = 42",str(main.call_args_list))
+        self.assertIn("write_code",[t["function"]["name"] for t in worker.call_args_list[1].args[2]])
+        entry = self.board.read()["tasks"][-1]["plan"][-1]
+        self.assertEqual(entry["status"],"completed")
+        self.assertTrue(entry["execution"]["checks"][0]["evidence"])
+
     def setUp(self):
         folder = TemporaryDirectory(dir=Path.cwd())
         self.addCleanup(folder.cleanup)
@@ -128,9 +172,8 @@ class IntegrationTests(unittest.TestCase):
         (root/"a.txt").write_text("乙降价", encoding="utf8")
         self.agent = ChatAgent("test-key",session=self.session)
         self.board = TaskBoard(self.session, root)
-        self.dispatch = {"tool_calls":[named_call("d","dispatch_task",objective="读取 a.txt",
-                                                acceptance="核实价格",parallel_read="yes")]}
-        self.initial = {"content":json.dumps(dict(local="核对甲乙报价", steps=["核对本期报价"]))}
+        self.dispatch = {"tool_calls":[named_call("d","dispatch_task",objective="读取 a.txt 核实报价")]}
+        self.initial = {"content":json.dumps(dict(local="核对甲乙报价", steps=["核对本期报价"],checks=["核实价格"]))}
         self.read = {"tool_calls":[named_call("f","read_local_file",path="a.txt")]}
 
     def test_planning_before_compression_and_stop_before_surplus_call(self):
@@ -153,6 +196,7 @@ class IntegrationTests(unittest.TestCase):
         entry = self.board.read()["tasks"][-1]["plan"][-1]
         self.assertEqual(entry["status"], "completed")
         self.assertEqual(entry["execution"]["local"], "核对乙方案")
+        self.assertEqual(entry["execution"]["checks"][0]["condition"], "核实价格")
         self.assertEqual(entry["execution"]["checks"][0]["evidence"], entry["evidence_ids"])
         self.assertEqual(entry["execution"]["revisions"][0]["source"], entry["evidence_ids"][0])
 

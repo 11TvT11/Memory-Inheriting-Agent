@@ -77,7 +77,7 @@ class ExecutionJournal:
                 continue
             if not target or target.endswith("…"):
                 return False
-            if step["name"] == "edit_code":
+            if step["name"] in ("write_code", "edit_code"):
                 if not any(e["name"] == "read_local_file" and e["target"] == target for e in events):
                     return False
             elif not any(e["target"] == target and e["name"] in (step["name"], "run_cli", "read_local_file")
