@@ -1226,6 +1226,7 @@
       if (p.execution) {
         for (const line of executionLines(p.execution)) element('p',line,summary);
       } else if (p.acceptance) element('p','验收 · '+p.acceptance,summary);
+      if (p.stop_reason && p.execution?.issue !== p.stop_reason) element('p','停止原因 · '+p.stop_reason,summary);
       if (p.summary) element('p','执行报告 · '+p.summary,summary);
       if(p.turn && p.node && !state.stream && !state.watching) {
         action(summary,'接续分支 '+(p.peer||'')+' · 第 '+p.turn+' 轮',()=>{
@@ -1236,7 +1237,12 @@
         });
       }
     }
-    for (const file of selected.receipts) element('p','✓ '+(file.root==='project'?'项目目录 / ':'')+file.path+(file.kind==='file'?' · '+file.bytes+' B':''),summary);
+    for (const file of selected.receipts) {
+      const base = file.root === 'project' ? '项目目录 / ' : '工作区 / ';
+      const size = file.kind === 'file' ? ' · '+file.bytes+' B' : '';
+      const verified = file.verified ? ' · '+file.rows+' 行 × '+file.columns+' 列 · 已逐行核对' : '';
+      element('p','✓ '+base+file.path+size+verified,summary);
+    }
     if (selected.messages?.length) {
       const letters=element('details','',summary);
       element('summary','分支通信 · '+selected.messages.length,letters);

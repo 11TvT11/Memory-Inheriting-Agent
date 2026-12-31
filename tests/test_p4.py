@@ -78,6 +78,22 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn("已过期",str(main.call_args))
         self.assertIn("a-2026",str(self.session.snapshot()))
 
+    def test_same_turn_edit_keeps_latest_read_version(self):
+        with patch.object(self.bot,"_completion",side_effect=[dispatch(),{"content":"a-2027"}]), \
+                patch.object(ExecutionAgent,"_completion",side_effect=[
+                    {"tool_calls":[named_call("r1","read_local_file",path="a.txt")]},
+                    {"tool_calls":[named_call("e1","edit_code",path="a.txt",old_text="a-2026",new_text="a-2027")]},
+                    {"tool_calls":[named_call("r2","read_local_file",path="a.txt",line_count=5)]},
+                    {"content":"a-2027"}]) as worker:
+            self.bot.reply("文件 a 的值是什么",on_approve=lambda request: True)
+        self.assertEqual((self.root/"a.txt").read_text(encoding="utf8"),"a-2027")
+        # 轮内先读旧版再编辑并重读，facts 只保留最后一次读取，下一轮不应误判整轮过期。
+        self.assertEqual(self.board.db.stale(self.root,"fake"),set())
+        with patch.object(self.bot,"_completion",return_value={"content":"需核实"}) as main:
+            self.bot.reply("目前是多少")
+            self.assertIn("a-2027",str(main.call_args))
+            self.assertNotIn("已过期",str(main.call_args))
+
     def test_parallel_workers_order_and_write_denial(self):
         gate=Barrier(2,timeout=5)
         def worker(bot,messages,emit,tools,max_tokens=None):

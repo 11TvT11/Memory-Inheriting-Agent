@@ -22,7 +22,7 @@ MAX_PARTS = 4
 EXACT_TOOLS = {"write_code", "edit_code", "copy_external_readonly", "save_session_goal", "run_paper_cut"}
 EXACT_FIELDS = (
     "ok", "status", "action", "job_id", "returncode", "path", "project_path", "mp4_path",
-    "cover_path", "csv_path", "destination", "qa_plan_path", "cover_thumb_path", "source_url", "requested_url", "source", "title", "section",
+    "cover_path", "csv_path", "csv_verified", "destination", "qa_plan_path", "cover_thumb_path", "source_url", "requested_url", "source", "title", "section",
     "row_count", "columns", "preview_truncated", "next_offset", "truncated", "start_line",
     "total_lines", "matched_count", "covered_dates", "unverified_dates", "timezone", "partial",
     "window", "limitations", "verified", "count", "frames", "fps", "synthetic",

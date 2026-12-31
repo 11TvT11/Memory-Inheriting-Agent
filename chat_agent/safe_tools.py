@@ -1,6 +1,7 @@
 """提供只读文本访问和白名单内的命令行操作，不允许执行任意命令。"""
 
 import os
+import hashlib
 import re
 import stat
 import subprocess
@@ -15,7 +16,7 @@ MAX_FILE_BYTES = 512 * 1024
 MAX_TEXT = 1800
 TEXT_EXTENSIONS = frozenset({
     ".md", ".txt", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml",
-    ".ini", ".py", ".js", ".ts", ".jsx", ".tsx", ".css", ".html", ".htm", ".xml", ".sql",
+    ".ini", ".py", ".js", ".ts", ".jsx", ".tsx", ".css", ".html", ".htm", ".xml", ".svg", ".sql",
 })
 PRIVATE_DIRS = {"memory", "node_modules", "venv", "__pycache__", "secrets", "credentials"}
 PRIVATE_NAME = re.compile(r"(?:^|[_. -])(?:secret[s]?|credential[s]?|password[s]?|token[s]?|private[_-]?key)(?:$|[_. -])", re.I)
@@ -156,7 +157,7 @@ def read_local_file(path, start_line=1, line_count=40, *, root=PROJECT_ROOT, sec
         raise ToolError("文件可能含凭据，未把内容发送给模型。")
     lines = text.splitlines()
     selected = "\n".join(lines[start_line - 1:start_line - 1 + line_count])
-    return {"path": clean_output(relative, secret, 420), "start_line": start_line, "total_lines": len(lines),
+    return {"path": clean_output(relative, secret, 420), "file_version": hashlib.sha256(data).hexdigest(), "start_line": start_line, "total_lines": len(lines),
             "truncated": len(selected) > MAX_TEXT or start_line - 1 + line_count < len(lines),
             "content": clean_output(selected, secret)}
 
@@ -270,6 +271,9 @@ def run_cli(action, path=None, *, filter=None, approve=None, root=PROJECT_ROOT, 
             else:
                 with target.open("xb"):
                     pass
+        except PermissionError as exc:
+            code = getattr(exc, "winerror", None) or exc.errno
+            raise ToolError(f"当前服务进程无法写入工作区（权限错误 {code}）。请检查目录权限及启动服务的账户。") from None
         except OSError:
             raise ToolError("无法创建目标；未覆盖已有文件。") from None
         return {"status": "created", "path": relative, "action": action}

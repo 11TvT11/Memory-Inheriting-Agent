@@ -103,7 +103,10 @@ class Cognition:
         if direct and not contains_secret(direct, self.secret):
             items.append(dict(kind="preference" if re.search("偏好|倾向",direct) else "decision",
                               text=direct, status="stated", parents=[], refs=[]))
-        if contracts and reports:
+        # 未验证、已停止和部分结果不提升为知识候选。
+        if contracts and reports and all(
+                r.get("status","completed") == "completed" and r.get("fresh_evidence", r.get("evidence_ids"))
+                and r.get("verified_operations", 1) > 0 and not r.get("stop_reason") for r in reports):
             # 推断只能作为待确认候选。原文和执行轨迹不写入长期知识。
             summary = isolate(answer, records)
             if summary != answer or len(summary)>160 or contains_secret(summary,self.secret):
@@ -115,7 +118,7 @@ class Cognition:
             title = subject + " · 历史结论 " + summary if summary else subject + " · " + reason[:90]
             items.append(dict(kind="decision", from_task=True, text=clean_output(title,self.secret,220),status="pending",
                               parents=list(self.used),refs=list(dict.fromkeys(
-                                  ref for r in reports for ref in r.get("evidence_ids",[])))))
+                                  ref for r in reports for ref in r.get("fresh_evidence", r.get("evidence_ids",[]))))))
         if not items and not self.used:
             return
         with self.db.transaction(True) as db:

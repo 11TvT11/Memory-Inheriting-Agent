@@ -3,6 +3,7 @@
 import csv
 import json
 import re
+import stat
 from pathlib import Path, PureWindowsPath
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
@@ -23,7 +24,7 @@ TABLE_TOOL = {
     "function": {
         "name": "extract_web_table",
         "description": (
-            "从用户提供的在线网址或本地 HTML 中提取赛事表格，返回列名、实际行数、预览和完整 CSV 路径。"
+            "从用户提供的在线网址或本地 HTML 中提取赛事表格，返回列名、实际行数、预览和当前会话工作区内的 CSV 相对路径。文件保存后已读回核对，预览截断不影响导出。"
             "支持 VLR.gg 赛事统计和号角赛事详情。使用 url 或 html_file；本地 HTML 不需要原网址。"
             "如果用户给的是文件路径，只传 html_file，原样传递整个路径，不要猜测或补填网址。"
         ),
@@ -176,7 +177,7 @@ def _spreadsheet_cell(value):
     return value
 
 
-def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None, *, task=""):
+def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None, *, task="", workspace=None):
     if (url is None) == (html_file is None):
         raise TableError("请提供赛事网址或本地 HTML 文件，两者任选其一。")
     if section not in ("auto", "players", "standings"):
@@ -213,14 +214,27 @@ def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None,
 
     filename = Path("exports") / f"{site}-{event_id}-{kind}-{uuid4().hex[:8]}.csv"
     try:
-        target = PROJECT_ROOT / filename
+        # 目录由宿主选定，拒绝符号链接和 Windows 联接点，不回退到另一个目录。
+        root = Path(workspace if workspace is not None else PROJECT_ROOT).resolve(strict=True)
+        target = root / filename
         target.parent.mkdir(exist_ok=True)
-        with target.open("x", newline="", encoding="utf-8-sig") as file:
+        info = target.parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise TableError("工作区 exports 必须是普通目录。")
+        # 同一个独占句柄写入并逐行回读，比较经过公式转义的内容。
+        with target.open("x+", newline="", encoding="utf-8-sig") as file:
             writer = csv.writer(file)
             writer.writerow(map(_spreadsheet_cell, headers))
             writer.writerows([_spreadsheet_cell(cell) for cell in row] for row in rows)
-    except OSError:
-        raise TableError("提取到了表格，但无法在项目 exports 目录保存 CSV。") from None
+            file.seek(0)
+            reader = csv.reader(file)
+            for row in [headers, *rows]:
+                if next(reader, None) != [_spreadsheet_cell(cell) for cell in row]:
+                    raise TableError("CSV 回读与提取内容不一致，无法确认导出。")
+            if next(reader, None) is not None:
+                raise TableError("CSV 回读行数不一致，无法确认导出。")
+    except (OSError, csv.Error, RuntimeError):
+        raise TableError("提取到了表格，但无法在当前工作区 exports 目录保存并核对 CSV。") from None
 
     # 全表仍在内存中时统计，避免从截断的预览推断全表排名。
     stats = statistics(headers, rows, task)
@@ -242,4 +256,5 @@ def extract_web_table(url=None, section="auto", preview_rows=12, html_file=None,
         "preview_truncated": len(preview) < len(rows),
         **({"full_table_stats": stats} if stats else {}),
         "csv_path": filename.as_posix(),
+        "csv_verified": True,
     }

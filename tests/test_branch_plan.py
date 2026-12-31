@@ -28,6 +28,13 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(decision.goal_requested("请更新会话目标为交付代码"))
         self.assertFalse(decision.goal_requested("不要更新会话目标"))
 
+    def test_no_default_steps_or_checks(self):
+        for options in ({}, {"selection":True}, {"automatic":True}):
+            plan = BranchPlan(self.snapshot,dict(objective="检查材料"),"test-key",self.saved.append)
+            plan.prepare("核对报价",**options)
+            self.assertEqual((plan.steps,plan.checks),([],{}))
+            self.assertFalse(plan.accept(dict(summary="完成",evidence=["E9"])))
+
     def test_child_cannot_relax_user_file_requirements(self):
         plan = BranchPlan(self.snapshot,dict(objective="生成代码"),"test-key",self.saved.append)
         plan.prepare("新建 b.py")
@@ -208,6 +215,50 @@ class IntegrationTests(unittest.TestCase):
         entry = self.board.read()["tasks"][-1]["plan"][-1]
         self.assertEqual(entry["status"], "partial")
         self.assertFalse(entry["execution"]["checks"][0]["evidence"])
+
+    def test_local_html_extraction_exposes_table_tool_to_worker_only(self):
+        query = '"赛事.html"提取表格'
+        dispatch = dict(tool_calls=[named_call("d","dispatch_task",objective="提取数据")])
+        with patch.object(self.agent,"_completion",side_effect=[dispatch,dict(content="未提取")]) as main, patch.object(
+                ExecutionAgent,"_completion",side_effect=[dict(content="{}"),dict(content="未提取")]) as worker:
+            self.agent.reply(query)
+        self.assertIn("extract_web_table", [t["function"]["name"] for t in worker.call_args.args[2]])
+        self.assertNotIn("extract_web_table",str(main.call_args_list))
+
+    def test_repeat_warning_allows_change_of_strategy(self):
+        loads = [dict(tool_calls=[named_call(str(i),"load_tool_group",groups=["files"])]) for i in range(2)]
+        with patch.object(self.agent,"_completion",side_effect=[self.dispatch,dict(content="已核查")]), patch.object(
+                ExecutionAgent,"_completion",side_effect=[self.initial,*loads,self.read,
+                    dict(content='{"summary":"乙降价","proof":{"C1":["E1"]}}')]) as worker:
+            self.agent.reply("检查报价")
+        self.assertIn("重复操作未获得新信息",str(worker.call_args_list[3].args[0]))
+        self.assertTrue(worker.call_args_list[3].args[2])
+        self.assertEqual(self.board.read()["tasks"][-1]["status"],"completed")
+
+    def test_stopped_worker_returns_verified_file_to_main(self):
+        from test_table_tools import VLR_HTML
+        url = "https://www.vlr.gg/event/stats/9000"
+        export = dict(tool_calls=[named_call("t","extract_web_table",url=url)])
+        loads = [dict(tool_calls=[named_call(str(i),"load_tool_group",groups=["files"])]) for i in range(3)]
+        main_calls = [dict(tool_calls=[named_call("d","dispatch_task",objective="提取赛事数据")]),
+                      self.dispatch,dict(content="[[complete]]已核对 CSV")]
+        chunks = []
+        with patch("chat_agent.table_tools._read_html",return_value=VLR_HTML), patch.object(
+                self.agent,"_completion",side_effect=main_calls) as main, patch.object(
+                ExecutionAgent,"_completion",side_effect=[export,*loads,dict(content="导出成功，后续探查停止。")]):
+            answer = self.agent.reply("提取赛事数据 "+url,on_chunk=chunks.append)
+        self.assertEqual(answer,"已核对 CSV")
+        self.assertEqual("".join(chunks),answer)
+        self.assertEqual(main.call_args.args[2],[])
+        report = json.loads(main.call_args.args[0][-1]["content"])
+        self.assertIn("重复",report["stop_reason"])
+        self.assertNotIn("Scout",str(report))
+        file, = report["artifacts"]
+        self.assertTrue(file["verified"])
+        self.assertEqual((file["root"],file["rows"]),("workspace",2))
+        self.assertTrue((self.agent.workspace/file["path"]).is_file())
+        task = self.board.read()["tasks"][-1]
+        self.assertEqual((task["status"],task["plan"][-1]["status"]),("completed","partial"))
 
     def test_repeated_search_does_not_reach_backend_twice(self):
         searches = [dict(tool_calls=[named_call(str(i),"search_history",query="甲")]) for i in range(4)]

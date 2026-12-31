@@ -29,6 +29,8 @@ def parents(value):
 def dependencies(records):
     """按原始轮次关联具体证据，索引中不复制文件或网页正文。"""
     result = []
+    latest = {}
+    versions = {}
     for record in records:
         source = record.get("source",{})
         if source.get("kind") not in ("file","remote"):
@@ -37,10 +39,26 @@ def dependencies(records):
             body = json.loads(record["content"])
             if not isinstance(body,dict) or "error" in body:
                 continue
-            result.append(dict(ref=record["result_id"],source=source,version=digest(body)))
+            item = dict(ref=record["result_id"],source=source,version=digest(body))
         except (KeyError,ValueError,TypeError):
             continue
-    return result
+        if source["kind"] == "file":
+            # 同版本保留全部区间，新版本淘汰旧快照。
+            path = source.get("path")
+            version = body.get("file_version")
+            if version and versions.get(path) != version:
+                for old in [k for k in latest if k[0] == path]:
+                    result[latest.pop(old)] = None
+                versions[path] = version
+            key = (path, source.get("start"), source.get("count"))
+            if key in latest:
+                result[latest[key]] = item
+            else:
+                latest[key] = len(result)
+                result.append(item)
+        else:
+            result.append(item)
+    return [item for item in result if item is not None]
 
 
 class StateStore:

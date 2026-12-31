@@ -23,6 +23,18 @@ class WorkspaceCase(unittest.TestCase):
 
 
 class EditCodeTests(WorkspaceCase):
+    def test_external_page_and_svg_require_full_approval(self):
+        for name, code in (("index.html", "<html>"+"a"*12000+"</html>"), ("cat.svg","<svg></svg>")):
+            with self.subTest(name=name):
+                def reject(request):
+                    self.assertIn(code,request.effect)
+                    return False
+                result = dev.write_code(name,code,approve=reject,root=self.root,policy="workspace")
+                self.assertEqual(result["status"],"denied")
+                self.assertFalse((self.root/name).exists())
+                dev.write_code(name,code,approve=self.approve,root=self.root,policy="workspace")
+                self.assertEqual((self.root/name).read_text(),code)
+
     def test_write_code_requires_approval_and_never_overwrites(self):
         from chat_agent.tool_registry import REGISTRY, ToolContext
         from chat_agent.capabilities import receipt

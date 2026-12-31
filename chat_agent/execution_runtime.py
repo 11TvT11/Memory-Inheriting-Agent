@@ -4,7 +4,7 @@ from threading import Lock
 
 # 同一进程内所有可能写入的调用串行，避免并发操作同一文件。
 WRITE_LOCK = Lock()
-READ_ONLY = frozenset({"load_tool_group","read_local_file","search_history","read_tool_result",
+READ_ONLY = frozenset({"check_roster","load_tool_group","read_local_file","search_history","read_tool_result",
                        "web_search","read_web_page","list_local_skills","read_local_skill"})
 
 

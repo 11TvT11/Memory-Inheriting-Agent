@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from chat_agent.agent import ChatAgent, ExecutionAgent, ChatError
-from chat_agent.decision import TaskTree, contract
+from chat_agent.decision import DECISION, TaskTree, contract
+from chat_agent import prompts
 from chat_agent.memory import MemoryStore
 from chat_agent.web import read_transcript
 from chat_agent.safe_tools import Approval
@@ -32,6 +33,33 @@ class DecisionTests(unittest.TestCase):
         self.bot = ChatAgent("test-key",session=self.session)
         self.file = self.root/"note.txt"
         self.file.write_text("执行层私有材料"*10,encoding="utf8")
+
+    def test_retry_failed_creation_rechecks_directory_and_needs_new_approval(self):
+        question = "做一个猫猫骑车"
+        with patch.object(self.bot,"_completion",side_effect=[dispatch("制作页面"),dict(content="旧失败")]), patch.object(
+                ExecutionAgent,"_completion",side_effect=[call("write_code",path="cat/index.html",content="test"),
+                                                           dict(content="无法写入")]):
+            self.bot.reply(question,on_approve=lambda req:self.fail("目录不存在时不能提交审批"))
+        self.assertEqual(self.session.snapshot().retry_workspace,str(self.root))
+        self.assertEqual(self.session.snapshot().retry_path,"cat/index.html")
+        # 过去的空转轮次不能掩盖此前真实的写入失败。
+        self.session.save_turn(1,[dict(role="user",content=question),dict(role="assistant",content="旧失败",
+            workspace=str(self.root),task=dict(status="partial",observations=[
+                ([dict(name="run_cli",status="ok"),dict(name="read_local_skill",status="ok")],{})]))],None)
+        self.assertEqual(self.session.snapshot().retry_path,"cat/index.html")
+        approvals = []
+        with patch.object(self.bot,"_completion",return_value=dict(content="完成")) as main, patch.object(
+                ExecutionAgent,"_completion",side_effect=[
+                    call("run_cli",action="make_directory",path="cat"),
+                    dict(tool_calls=[named_call("file","write_code",path="cat/index.html",content="test")]),
+                    dict(content="完成")]) as worker:
+            self.bot.reply(question,on_approve=lambda req: approvals.append(req.action) is None)
+        self.assertNotIn("旧失败",str(worker.call_args_list[0].args[0]))
+        self.assertIn("list_directory",str(worker.call_args_list[0].args[0]))
+        self.assertEqual(approvals,["make_directory","write_code"])
+        self.assertEqual((self.root/"cat/index.html").read_text(),"test")
+        self.assertEqual(main.call_count,1)
+        self.assertFalse(self.session.snapshot().retry_workspace)
 
     def test_tree_and_isolated_workers_with_same_call_id(self):
         events, contexts = [], []
@@ -66,6 +94,27 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual([n["depth"] for n in tree if n["kind"]=="worker"],[2,3,3])
         self.assertNotIn("执行层私有材料",str(tree))
         self.assertNotIn("执行层私有材料",str(self.session.snapshot()))
+
+    def test_complete_marker_never_leaks_into_answer_or_history(self):
+        with patch.object(self.bot,"_completion",return_value={"content":"[[complete]] 已完成"}):
+            answer = self.bot.reply("普通问题")
+        self.assertEqual(answer,"已完成")
+        raw = json.loads((self.session.raw/"00000001.json").read_text(encoding="utf8"))
+        self.assertNotIn("[[complete]]",raw[-1]["content"])
+
+    def test_dispatch_prompt_scope_is_one_user_message(self):
+        self.assertIn("每条用户消息最多调用一次 dispatch_task", DECISION)
+        self.assertIn("用户下一条消息补充条件", DECISION)
+        self.assertIn("不是对整个长期目标的派遣次数限制", DECISION)
+        self.assertIn("旧回答里的计划、推测或未核实说法不能当作后来已发生的进展", DECISION)
+        self.assertIn("不等用户提醒", DECISION)
+        self.assertNotIn("每个用户目标最多调用一次", DECISION)
+
+    def test_core_prompt_checks_facts_before_asking_and_before_delivery(self):
+        self.assertIn("先自行查证事实和缺失项", prompts.CORE)
+        self.assertIn("只暂停需用户决定的问题", prompts.CORE)
+        self.assertIn("工具成功、目录存在不等于完成", prompts.CORE)
+        self.assertIn("不重复相同失败调用", prompts.CORE)
 
     def test_stale_file_and_history_search(self):
         with patch.object(self.bot,"_completion",side_effect=[dispatch(),{"content":"完成"},{"content":"已变化"}]), \

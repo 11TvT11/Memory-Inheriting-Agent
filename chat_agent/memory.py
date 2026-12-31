@@ -155,6 +155,10 @@ class Snapshot:
     compacted_through: int
     turns: List[Tuple[int, list]]
     task_state: Optional[dict] = None
+    # 只供宿主判断连续重试，不把执行记录带入模型上下文。
+    retry_workspace: str = ""
+    retry_path: str = ""
+    table_receipt: Optional[dict] = None
 
     @property
     def last_turn(self):
@@ -473,6 +477,9 @@ class MemorySession:
                     if _local_entry(self.goal_file, stat.S_ISREG, optional=True) else DEFAULT_GOAL)
             turns = []
             last_task = None
+            retry_workspace = ""
+            retry_path = ""
+            table_receipt = None
             for (number,), path in sorted(self._files(self.raw, TURN_FILE)):
                 if number > end:
                     messages = json.loads(path.read_text(encoding="utf-8"))
@@ -480,13 +487,56 @@ class MemorySession:
                         isinstance(message, dict) for message in messages
                     ) or messages[0].get("role") != "user" or messages[-1].get("role") != "assistant":
                         raise ValueError("invalid turn archive")
+                    if not turns or turns[-1][1][0].get("content") != messages[0].get("content"):
+                        retry_workspace = ""
                     # 新版执行轨迹与最终答复一起原子落盘，不进入主会话或滚动摘要。
                     if "task" in messages[-1]:
                         task = messages[-1]["task"]
+                        workspace = messages[-1].get("workspace","")
+                        events = [e for batch, _ in task.get("observations",[]) for e in batch]
+                        # 只读探查后暂停仍应保留原目标，写入或拒绝则重新判断。
+                        probes = {"list_local_skills","read_local_skill","load_tool_group","run_cli","read_file"}
+                        changed = any(e.get("status")=="skipped" or e.get("name") not in probes
+                                      or e.get("action") in ("make_directory","create_empty_file") for e in events)
+                        if workspace != retry_workspace or changed or (events and task.get("status")!="partial"):
+                            retry_workspace = ""
+                        # 只延续同一工作区的失败写入，不能重放已批准操作或绕过拒绝。
+                        if (task.get("status")=="partial" and not any(e.get("status")=="skipped" for e in events)
+                                and any(e.get("status")=="error" and (e.get("name") in ("write_code","edit_code")
+                                            or e.get("action") in ("make_directory","create_empty_file"))
+                                        for e in events)):
+                            retry_workspace = workspace
+                            retry_path = ""
+                            # 仅保留受限的相对路径提示，绝不复用旧代码和授权。
+                            for msg in reversed(messages):
+                                for call in msg.get("tool_calls") or []:
+                                    fn = call.get("function",{})
+                                    if fn.get("name") not in ("write_code","edit_code"):
+                                        continue
+                                    try:
+                                        target = json.loads(fn["arguments"])["path"]
+                                    except (ValueError,TypeError,KeyError):
+                                        continue
+                                    if (isinstance(target,str) and re.fullmatch(r"[\w./ -]{1,180}",target)
+                                            and not Path(target).anchor and ".." not in Path(target).parts):
+                                        retry_path = target
+                                        break
+                                if retry_path:
+                                    break
                         if task.get("contracts"):
                             last_task = {"id":task["id"],"status":task["status"],
                                          "objective":task["contracts"][-1]["objective"][:240]}
                         visible = messages[-1].get("decision_text",messages[-1]["content"])
+                        # 原始回答供网页溯源，不将伪完成标记送给后续模型。
+                        if not task.get("contracts") and visible.lstrip().startswith("[[complete]]"):
+                            visible = "该轮没有执行凭证，不能据此认定已核查。"
+                        for report in task.get("reports", []):
+                            for item in report.get("artifacts", []):
+                                if item.get("verified") and item.get("section")=="players" and item.get("root")=="workspace":
+                                    table_receipt = dict(workspace=workspace,turn=number,path=item["path"].replace("\\","/"))
+                        # 供后续快速定位，内容与旧结果仍要重新校验。
+                        if task.get("execution_facts") and last_task:
+                            last_task["evidence_turn"] = number
                         messages = [messages[0], {"role":"assistant","content":visible}]
                     # 原始轮次供界面和回查使用，模型及摘要器只接收精简内容和标准协议字段。
                     for i, item in enumerate(messages):
@@ -496,7 +546,7 @@ class MemorySession:
                             messages[i] = {"role": "tool", "tool_call_id": item["tool_call_id"],
                                            "content": history_view(item["model_content"], item.get("result_id"))}
                     turns.append((number, messages))
-            return Snapshot(goal if goal.strip() != DEFAULT_GOAL.strip() else "", summary, end, turns,last_task)
+            return Snapshot(goal if goal.strip() != DEFAULT_GOAL.strip() else "", summary, end, turns,last_task,retry_workspace,retry_path if retry_workspace else "",table_receipt)
         except (OSError, ValueError, UnicodeError):
             raise MemoryError("无法读取本地记忆：请检查会话文件是否完整。") from None
 

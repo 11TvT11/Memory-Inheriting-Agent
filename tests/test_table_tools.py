@@ -24,6 +24,19 @@ VLR_HTML = """
 
 class TableToolTests(unittest.TestCase):
     @patch("chat_agent.table_tools._read_html", return_value=VLR_HTML)
+    def test_workspace_export_rejects_redirect(self, fetch):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            (root/"exports").mkdir()
+            # 模拟 Windows 联接点，不需要系统创建链接的权限。
+            with patch.object(Path,"lstat",return_value=SimpleNamespace(st_mode=0o40755,st_file_attributes=0x400)):
+                with self.assertRaises(TableError):
+                    extract_web_table("https://www.vlr.gg/event/stats/9000",workspace=root)
+            self.assertFalse(list((root/"exports").iterdir()))
+
+
+    @patch("chat_agent.table_tools._read_html", return_value=VLR_HTML)
     def test_calculation_uses_full_table_before_preview(self, fetch):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp, patch("chat_agent.table_tools.PROJECT_ROOT", Path(tmp)):
             result = extract_web_table("https://www.vlr.gg/event/stats/9000", preview_rows=1, task="ACS 合计")

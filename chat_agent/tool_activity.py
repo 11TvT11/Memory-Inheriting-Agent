@@ -32,6 +32,8 @@ VERBS = {
     "extract_web_table": "提取表格",
     "read_haojiao_schedule": "查询赛程",
     "read_schedule": "查询赛程",
+    "check_roster":"逐人核查选手照片",
+    "prepare_radar":"生成雷达视频清单",
     "run_paper_cut": "制作视频",
     "copy_external_readonly": "复制文件",
     "save_session_goal": "更新计划",
@@ -49,6 +51,8 @@ TARGET_KEYS = {
     "edit_code": ("path",),
     "web_search": ("query",),
     "read_web_page": ("url",),
+    "check_roster":("csv_path",),
+    "prepare_radar":("csv_path",),
     "extract_web_table": ("html_file", "url"),
     "read_haojiao_schedule": ("days",),
     "read_schedule": ("start_on",),
@@ -108,6 +112,9 @@ def describe(call, result=None):
         error = result.get("error")
         if isinstance(error, str) and error.strip():
             status, detail = "error", _clean(error, MAX_DETAIL)
+        elif name == "run_paper_cut" and result.get("status") == "blocked":
+            message = result.get("message")
+            status, detail = "error", _clean(message if isinstance(message, str) else "视频操作受阻。", MAX_DETAIL)
         elif result.get("status") == "denied":
             message = result.get("message")
             status = "skipped"

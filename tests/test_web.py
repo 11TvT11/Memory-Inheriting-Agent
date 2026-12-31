@@ -66,6 +66,11 @@ class WebTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
+    def test_second_server_cannot_share_active_port(self):
+        with self.assertRaises(OSError):
+            with WebServer(self.server.server_port, self.store, "test-key"):
+                pass
+
     def request(self, method, path, data=None, *, auth=True, extra=None):
         connection = http.client.HTTPConnection(HOST, self.server.server_port, timeout=4)
         self.addCleanup(connection.close)

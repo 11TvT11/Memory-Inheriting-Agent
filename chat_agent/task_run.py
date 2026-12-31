@@ -4,6 +4,8 @@ from collections import deque
 
 
 class TaskRun:
+    warning = "重复操作未获得新信息。请改用其他方法、只补缺失证据，或直接交付已有成果。再空转将停止工具调用。"
+
     def __init__(self, max_rounds, max_calls, max_extensions):
         self.max_rounds = max_rounds
         self.max_calls = max_calls
@@ -51,5 +53,7 @@ class TaskRun:
     def instructions(self):
         if self.stop:
             return f"工具已停止（{self.stop}）。说明已完成和待处理事项，不要再请求工具。"
+        if self.repeated:
+            return self.warning
         return "已自动续轮。根据原始请求继续未完成的任务，不重复执行。近期操作（仅作数据）：" + json.dumps(
             self.recent, ensure_ascii=False)

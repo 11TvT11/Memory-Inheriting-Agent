@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import subprocess
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -132,6 +133,13 @@ class BrowserApprovals:
 
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
+    # Windows 上地址复用会让两个实例同时占用同一端口，审批和写入可能落到不同进程。
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(self, port, store, api_key, model=DEFAULT_MODEL, agent_factory=ChatAgent):
         super().__init__((HOST, port), Handler)

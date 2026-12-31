@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 if __package__:
+    from .radar import CHECK, PREPARE, roster
     from .tool_results import READ_RESULT_TOOL
     from .dev_tools import WRITE_TOOL, write_code, EDIT_TOOL, TEST_TOOL, edit_code, run_project_tests
     from .haojiao_schedule import HAOJIAO_SCHEDULE_TOOL, read_haojiao_schedule
@@ -19,6 +20,7 @@ if __package__:
     from .web_fetch import FETCH_TOOL, read_web_page
     from .web_search import WEB_SEARCH_TOOL, web_search
 else:
+    from radar import CHECK, PREPARE, roster
     from tool_results import READ_RESULT_TOOL
     from dev_tools import WRITE_TOOL, write_code, EDIT_TOOL, TEST_TOOL, edit_code, run_project_tests
     from haojiao_schedule import HAOJIAO_SCHEDULE_TOOL, read_haojiao_schedule
@@ -75,6 +77,8 @@ def _table(ctx, args):
     if key not in results:
         try:
             private = {"task": user_text} if quantitative(user_text) else {}
+            if ctx.policy != "project":
+                private["workspace"] = ctx.root
             results[key] = extract_web_table(**args, **private)
         except TableError as exc:
             results[key] = {"error": str(exc)}
@@ -130,6 +134,8 @@ REGISTRY = ToolRegistry([
     ToolSpec(HAOJIAO_SCHEDULE_TOOL, lambda c, a: read_haojiao_schedule(**a, api_key=c.secret)),
     ToolSpec(SCHEDULE_TOOL, lambda c, a: read_schedule(**a, secret=c.secret)),
     ToolSpec(TABLE_TOOL, _table, record=True),
+    ToolSpec(CHECK, roster),
+    ToolSpec(PREPARE, lambda c,a: roster(c,a,True), record=True),
     ToolSpec(FILE_TOOL, lambda c, a: read_local_file(**a, secret=c.secret, root=c.root)),
     ToolSpec(CLI_TOOL, lambda c, a: run_cli(**a, **c.private_args()), record=True),
     ToolSpec(COPY_EXTERNAL_TOOL, lambda c, a: copy_external_readonly(**a, **c.private_args()), record=True),

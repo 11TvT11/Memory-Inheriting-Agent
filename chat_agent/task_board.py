@@ -237,6 +237,8 @@ class TaskBoard:
                 entry = next(p for p in reversed(task["plan"]) if p.get("node")==node)
                 entry.update(status=report["status"],summary=report["summary"][:300],
                              evidence_ids=report.get("evidence_ids",[]))
+                if report.get("stop_reason"):
+                    entry["stop_reason"] = report["stop_reason"]
                 if branch:
                     entry.update({k:branch[k] for k in ("peer","batch","inherited_through","compactions") if k in branch})
                 task["receipts"].extend(report.get("artifacts",[]))
