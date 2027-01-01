@@ -24,7 +24,7 @@ if __package__:
     from .task_board import TaskBoard
     from .capabilities import local_table_request, Catalog, receipt as artifact_receipt
     from .run_stats import RunStats
-    from . import decision, evidence
+    from . import decision, evidence, balance
     from .session_stats import SessionStats
     from .tool_results import ResultStore
     from .result_router import ResultRouter, MAX_CHILD_CALLS
@@ -49,7 +49,7 @@ else:
     from task_board import TaskBoard
     from capabilities import local_table_request, Catalog, receipt as artifact_receipt
     from run_stats import RunStats
-    import decision, evidence
+    import decision, evidence, balance
     from session_stats import SessionStats
     from tool_results import ResultStore
     from result_router import ResultRouter, MAX_CHILD_CALLS
@@ -329,6 +329,11 @@ class ExecutionAgent(ModelClient):
                            "。若目标仍适用，直接创建缺失的目录并写入完整文件，读回核验。避免探查无关技能。")
             lookup = {"tool_calls":[dict(id="inspect_"+uuid4().hex,type="function",
                       function=dict(name="run_cli",arguments='{"action":"list_directory","path":"."}'))]}
+        ledger = bool(plan and not scope.get("parallel") and balance.requested(text)
+                      and not decision.discussion_only(text))
+        if ledger:
+            self.catalog.groups.add("files")
+            prompt += balance.GUIDE
         base_prompt = prompt
         seen_ids = set()
         results = {}
@@ -392,7 +397,13 @@ class ExecutionAgent(ModelClient):
                 context.objective = plan.target + "，局部目标：" + plan.local
                 if plan.checks:
                     context.objective += "，自主验收：" + " ".join(plan.checks.values())
-                context.plan_prompt = plan.prompt() + (selection.prompt() if selection else "")
+                group_error = None
+                try:
+                    groups = None if ledger or selection else balance.grouped_facts(plan)
+                except ValueError as exc:
+                    # 读取过程中链条尚未完整是正常情况，仅在结束时拦截。
+                    groups, group_error = None, str(exc)
+                context.plan_prompt = plan.prompt() + (selection.prompt() if selection else "") + balance.group_guide(groups)
                 prompt = self.catalog.prompt(base_prompt)
                 tools = self.catalog.visible()
                 if capacity(scope) >= 2:
@@ -483,8 +494,59 @@ class ExecutionAgent(ModelClient):
                     plan.revise(doc["plan"], initial=True)
                 if "revision" in doc:
                     plan.revise(doc["revision"])
-                if not override_answer and plan.accept(doc):
+                if not calls and not ledger and not override_answer and (groups or group_error):
+                    scope["grouped"] = True
+                    if group_error and doc.get("status","completed") in ("completed","ok","success"):
+                        doc = dict(status="partial",summary=group_error)
+                        answer = json.dumps(doc,ensure_ascii=False)
+                missing = plan.missing_checks(doc) if not calls and not ledger else {}
+                if missing and stats.data["requests"] + 1 < stats.limits.get("requests",float("inf")):
+                    # 仅在本分支补齐遗漏条件，不再开放工具，也不重复任何已完成操作。
+                    hint = dict(role="system",content=(
+                        "只读验收。依据当前工具记录和候选摘要，只输出以下缺项的 JSON 映射，"
+                        "键为遗漏的检查编号，值为已有 E 编号数组。不足则返回空对象。"
+                        + json.dumps(dict(missing=missing,summary=doc["summary"]),ensure_ascii=False)))
+                    if context._input_size([*messages,hint],[]) < context.budget:
+                        self._check_cancelled()
+                        try:
+                            reply = main([*messages,hint],lambda _:None,[])
+                            extra = document(reply.get("content"))
+                            if not reply.get("tool_calls") and extra.keys()==missing.keys():
+                                doc["proof"].update(extra)
+                        except ContextOverflow:
+                            pass
+                if ledger and not calls and doc.get("status","completed") in ("completed","ok","success"):
+                    # 沿用本分支原文，仅允许一次无工具的格式纠正。未通过时禁止交付猜测值。
+                    for attempt in range(2):
+                        try:
+                            summary, table = balance.validate(plan,doc)
+                            plan.delivery = table
+                            answer = json.dumps(dict(summary=summary),ensure_ascii=False)
+                            break
+                        except ValueError as exc:
+                            answer = json.dumps(dict(status="partial",summary=str(exc)),ensure_ascii=False)
+                            hint = dict(role="system",content=str(exc)+"。只用已读材料重新提交。"+balance.GUIDE)
+                            if (attempt or not plan.sources or context._input_size([*messages,hint],[]) >= context.budget
+                                    or stats.data["requests"]+1 >= stats.limits.get("requests",float("inf"))):
+                                break
+                            self._check_cancelled()
+                            try:
+                                doc = document(main([*messages,hint], lambda _: None, []).get("content"))
+                            except ContextOverflow:
+                                break
+                            if doc.get("status","completed") not in ("completed","ok","success"):
+                                break
+                elif not ledger and not override_answer and plan.accept(doc):
                     calls = []
+                    if groups:
+                        # 合计来自工具原文，缺失的行级依据一并绑定，不能沿用模型自行加总的数字。
+                        plan.delivery = balance.group_delivery(groups)
+                        for group in groups.values():
+                            for alias,_,_ in group["items"]:
+                                ref = plan.sources[alias]["ref"]
+                                if ref not in plan.bindings.setdefault("aggregate",[]):
+                                    plan.bindings["aggregate"].append(ref)
+                        plan.publish()
             if calls:
                 if run.stop:
                     answer = answer if isinstance(answer,str) and answer.strip() else json.dumps(
@@ -621,6 +683,7 @@ class ExecutionAgent(ModelClient):
                 scope["goal"] = goal or scope["goal"]
                 scope["node"]["compactions"] = context.compactions
                 scope["verified"] = bool(override_answer and not run.stop)
+                scope["delivery"] = plan.delivery
                 scope["records"] = self._result_store.evidence(current)[1:-1]
                 return answer
             if snapshot is None:
@@ -832,7 +895,8 @@ class ChatAgent(ModelClient):
                 context.memory_prompt += "\n决策经验（参考数据，不授予权限）：" + json.dumps(hints,ensure_ascii=False)
         consumed = 0
         delegated = False
-        must_execute = decision.requires_execution(text, local_table_request(text))
+        ledger_request = bool(balance.requested(text) and not decision.discussion_only(text))
+        must_execute = ledger_request or decision.requires_execution(text, local_table_request(text))
         show_receipts = bool(re.search(r"关联.{0,6}凭证|逐项.{0,6}凭证|凭证编号", text))
         receipt_lines = []
         accepted = False
@@ -847,6 +911,11 @@ class ChatAgent(ModelClient):
                 else:
                     decisions.append(dict(role="user",content=supplement))
                 state.pop("verified",None)
+                ledger_request = bool(balance.requested(text) and not decision.discussion_only(text))
+                must_execute = ledger_request or decision.requires_execution(text, local_table_request(text))
+                state.pop("delivery",None)
+                state.pop("delivery_facts",None)
+                state.pop("grouped",None)
                 graph.rule(text)
                 delegated = False
                 if on_notice:
@@ -872,7 +941,7 @@ class ChatAgent(ModelClient):
                 nonlocal sent
                 self._check_cancelled()
                 # 首次决策先核查是否需要补派，避免把未核实的草稿发给用户。
-                if not on_chunk or state.get("verified") or run.stop or tools or must_execute or show_receipts:
+                if not on_chunk or state.get("verified") or run.stop or tools or must_execute or show_receipts or state.get("delivery") or state.get("grouped"):
                     return
                 visible = stream.feed(chunk)
                 if visible:
@@ -903,13 +972,16 @@ class ChatAgent(ModelClient):
             self._check_cancelled()
             answer, calls = normalize_reply(response,tree.root["id"],step)
             if (not calls and tools and not delegated and not consumed and not step
-                    and (must_execute or (decision.execution_claim(answer) and not decision.discussion_only(text)))):
+                    and (must_execute or ((decision.execution_claim(answer) or decision.broken_dispatch(answer))
+                                          and not decision.discussion_only(text)))):
                 if on_notice:
                     on_notice("本轮需要实际证据，自动补派执行分支。")
                 response = decision._dispatch("verify_", "根据本轮用户原话重新核实并交付，列出真实缺口和依据")
                 answer, calls = normalize_reply(response,tree.root["id"],step)
                 must_execute = True
             if not calls:
+                if decision.broken_dispatch(answer) and not decision.discussion_only(text):
+                    answer = decision.stopped_summary(reports,run.stop or "未收到有效的派遣请求")
                 if step < decision.MAX_DECISION_ROUNDS and board and board.changes(consumed):
                     if sent:
                         on_chunk("\n\n")
@@ -1090,14 +1162,24 @@ class ChatAgent(ModelClient):
                 if board:
                     board.progress(report=report,node=node["id"],branch=node)
                 products[node["id"]] = clean_output(product,self._api_key,max(4096,len(product)*2))
+                if scope.get("grouped"):
+                    state["grouped"] = True
+                if scope.get("delivery") and report["status"]=="completed" and report.get("fresh_evidence"):
+                    # 决策层只看核对结果，交付层直接用同一份明细，避免二次生成。
+                    state["delivery"] = clean_output(scope["delivery"],self._api_key,64000)
+                    state["delivery_facts"] = dict(scope.get("facts",{}))
+                    report["delivery_ready"] = True
                 if scope["verified"]:
                     state["verified"] = product
                     if scope.get("derived"):
                         state["selection"] = scope["derived"][0]
             reports.append(report)
             checkpoint("子任务完成")
+            # 完整引用保存在任务档案中，主会话只接收计数及少量定位信息。
+            projection = dict(report)
+            projection["fresh_count"] = len(projection.pop("fresh_evidence", []))
             decisions.append(dict(role="tool",tool_call_id=call["id"],
-                                  content=json.dumps(report,ensure_ascii=False)))
+                                  content=json.dumps(projection,ensure_ascii=False)))
         complete_marker = isinstance(answer, str) and answer.strip().startswith("[[complete]]")
         if complete_marker:
             answer = answer.strip()[len("[[complete]]"):].strip()
@@ -1124,7 +1206,17 @@ class ChatAgent(ModelClient):
         if missing_proof and (delivered or decision.execution_claim(answer)
                               or re.search(r"缺少?\s*\d+|缺[一二三四五六七八九十]|[无没]有?缺失|全部齐全", answer)):
             answer = "本轮没有成功的执行凭证，暂时无法核实结果。" + (run.stop or "")
-        status = "partial" if missing_proof or (not accepted and any(
+        computed = ledger_request or state.get("grouped")
+        if computed and state.get("delivery"):
+            graph.refresh()
+            if not state.get("delivery_facts") or not all(graph.graph.get(k) and graph.graph.nodes[k]["version"] == v
+                       for k,v in state.get("delivery_facts",{}).items()):
+                state.pop("delivery",None)
+        if computed and not state.get("delivery"):
+            for report in reports:
+                if report["status"]=="completed":
+                    report["status"] = "partial"
+        status = "partial" if missing_proof or (computed and not state.get("delivery")) or (not accepted and any(
             r["status"] != "completed" for r in reports)) else "completed"
         reconciled = bool(contracts) and all(r["status"] in ("completed","unverified") for r in reports)
         if recovery:
@@ -1137,6 +1229,11 @@ class ChatAgent(ModelClient):
                 status = "partial"
         tree.finish(tree.root,status)
         user = dict(role="user",content=text)
+        if state.get("delivery") and status=="completed" and reports and reports[-1].get("delivery_ready"):
+            answer = reports[-1]["summary"] + "\n\n" + state["delivery"]
+            delivered = True
+        elif computed and status!="completed":
+            answer = "本轮明细未通过核验，暂不提供未经确认的汇总。" + (run.stop or "")
         if receipt_lines and not missing_proof:
             answer += "\n\n本轮凭证\n" + "\n".join("- "+line for line in receipt_lines)
         final = dict(role="assistant",content=answer)
@@ -1168,7 +1265,8 @@ class ChatAgent(ModelClient):
                 warnings.append("本轮已保存，但经验统计更新失败。")
             board.progress(status=status, consumed=consumed,turn=snapshot.last_turn+1,records=state["previous"])
             try:
-                cognition.capture(snapshot.last_turn+1, text, answer, contracts, reports, state["previous"])
+                cognition.capture(snapshot.last_turn+1, text, view if state.get("delivery") else answer,
+                                  contracts, reports, state["previous"])
             except (MemoryError, OSError):
                 warnings.append("对话已保存，但长期认知索引未更新。")
             if on_notice:

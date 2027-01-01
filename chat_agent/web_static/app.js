@@ -299,6 +299,8 @@
     ui.confirmNew.disabled = ui.cancelNew.disabled = false;
     state.dialog = null;
     ui.newDialog.close();
+    // 窄屏从抽屉新建成功后同步解除主面板的交互锁。
+    closeDrawer(false);
     setConversation(null);
     restoreDraft();
     // 恢复草稿不会触发输入事件，解除弹窗锁后需主动更新按钮。
